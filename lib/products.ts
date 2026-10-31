@@ -1,0 +1,8 @@
+export type Product = {id: string; slug: string; name:string; category:string; price:number; image:string; description:string; details:string[]; demo:boolean};
+// CATÁLOGO ILUSTRATIVO. Substitua fotos, preços, detalhes e marque demo:false
+// apenas depois de confirmar o produto real e sua disponibilidade.
+export const products: Product[] = [
+ {id:'ametista',slug:'drusa-de-ametista',name:'Drusa de ametista',category:'Cristais',price:89.90,image:'/assets/ametista.webp',description:'Uma peça de presença marcante para compor seu cantinho de contemplação. Tons violetas e formas naturais tornam cada cristal singular.',details:['Cristal natural — peça ilustrativa','Tamanho e peso a confirmar no catálogo real','Imagem ilustrativa; variações naturais são esperadas'],demo:true},
+ {id:'vela',slug:'vela-ritual',name:'Vela para seu ritual',category:'Velas',price:39.90,image:'/assets/vela.webp',description:'Uma luz para acompanhar seus momentos de pausa, intenção e recolhimento. Um convite a transformar o cotidiano em presença.',details:['Vela decorativa — exemplo de produto','Composição e duração a confirmar','Suporte apresentado apenas como composição visual','Utilize em superfície resistente ao calor e nunca deixe acesa sem supervisão'],demo:true},
+ {id:'incenso',slug:'incenso-natural',name:'Incenso natural',category:'Incensos',price:24.90,image:'/assets/incenso.webp',description:'A delicadeza de um aroma para acompanhar o seu espaço de meditação e cuidado. Escolha a fragrância ao consultar o catálogo definitivo.',details:['Conjunto ilustrativo de varetas','Fragrância, composição e quantidade a confirmar','Incensário não incluído no valor de exemplo','Utilize em ambiente ventilado e em suporte adequado'],demo:true},
+];

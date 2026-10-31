@@ -1,0 +1,1 @@
+Login de cliente e consultor, cadastro exclusivo para adultos, CPF cifrado e senhas scrypt no servidor. Acesso a conversas e pedidos condicionado à sessão. Preservadas as alterações de textos, passes, doações e acessibilidade. Leia LOGIN-E-PUBLICACAO.md.
