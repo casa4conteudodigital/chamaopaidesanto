@@ -1,11 +1,11 @@
-// Preencha src com o vídeo de cada passe quando estiver disponível.
+// Vídeos verticais (9:16) em public/media/passes/, na ordem exibida no site.
 export const passVideos = [
   {
     "id": "marabo",
     "title": "Marabô",
     "description": "Abertura de caminhos",
-    "src": "",
-    "poster": "/assets/vinny-inicio.jpg",
+    "src": "/media/passes/marabo.mp4",
+    "poster": "/media/passes/marabo.jpg",
     "captions": "",
     "transcript": ""
   },
@@ -13,8 +13,8 @@ export const passVideos = [
     "id": "maria-padilha",
     "title": "Maria Padilha",
     "description": "Coisas do coração",
-    "src": "",
-    "poster": "/assets/vinny-inicio.jpg",
+    "src": "/media/passes/maria-padilha.mp4",
+    "poster": "/media/passes/maria-padilha.jpg",
     "captions": "",
     "transcript": ""
   },
@@ -22,8 +22,8 @@ export const passVideos = [
     "id": "lasquinha",
     "title": "Lasquinha",
     "description": "Encontrar o perdido",
-    "src": "",
-    "poster": "/assets/vinny-inicio.jpg",
+    "src": "/media/passes/lasquinha.mp4",
+    "poster": "/media/passes/lasquinha.jpg",
     "captions": "",
     "transcript": ""
   },
@@ -31,8 +31,8 @@ export const passVideos = [
     "id": "cigano-yago",
     "title": "Cigano Yago",
     "description": "Caminho da prosperidade",
-    "src": "",
-    "poster": "/assets/vinny-inicio.jpg",
+    "src": "/media/passes/cigano-yago.mp4",
+    "poster": "/media/passes/cigano-yago.jpg",
     "captions": "",
     "transcript": ""
   },
@@ -40,8 +40,8 @@ export const passVideos = [
     "id": "ze-pilintra",
     "title": "Zé Pilintra",
     "description": "Ter astúcia",
-    "src": "",
-    "poster": "/assets/vinny-inicio.jpg",
+    "src": "/media/passes/ze-pilintra.mp4",
+    "poster": "/media/passes/ze-pilintra.jpg",
     "captions": "",
     "transcript": ""
   },
@@ -49,8 +49,8 @@ export const passVideos = [
     "id": "caboclo-estrela-dourada",
     "title": "Caboclo Estrela Dourada",
     "description": "Bem-estar",
-    "src": "",
-    "poster": "/assets/vinny-inicio.jpg",
+    "src": "/media/passes/caboclo-estrela-dourada.mp4",
+    "poster": "/media/passes/caboclo-estrela-dourada.jpg",
     "captions": "",
     "transcript": ""
   },
@@ -58,8 +58,8 @@ export const passVideos = [
     "id": "barakosher",
     "title": "Barakosher",
     "description": "Paz de espírito",
-    "src": "",
-    "poster": "/assets/vinny-inicio.jpg",
+    "src": "/media/passes/barakosher.mp4",
+    "poster": "/media/passes/barakosher.jpg",
     "captions": "",
     "transcript": ""
   }
