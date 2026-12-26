@@ -1,18 +1,48 @@
 import {DatabaseSync} from 'node:sqlite';
-import {randomBytes,scryptSync,timingSafeEqual,createHash,createCipheriv} from 'node:crypto';
+import {randomBytes,createHash,createCipheriv} from 'node:crypto';
 import {mkdirSync} from 'node:fs';
 import path from 'node:path';
-import {cookies} from 'next/headers';
+import {authClient,adminClient,supabaseConfigured} from './supabase';
+
+// Banco local (SQLite) da carteira, pedidos e consultas ao vivo.
+// As CONTAS ficam no Supabase; aqui guardamos só uma cópia do nome/e-mail para as telas internas.
 let database:DatabaseSync;
-export function db(){if(!database){const dir=process.env.AUTH_DATA_DIR||path.join(process.cwd(),'data');mkdirSync(dir,{recursive:true,mode:0o700});database=new DatabaseSync(path.join(dir,'accounts.sqlite'));database.exec(`PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,name TEXT,email TEXT UNIQUE,cpf_hash TEXT UNIQUE,cpf_encrypted TEXT,birth TEXT,gender TEXT,role TEXT,password TEXT,consent TEXT); CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id TEXT,expires INTEGER); CREATE TABLE IF NOT EXISTS attempts(key TEXT PRIMARY KEY,count INTEGER,expires INTEGER);`);}return database;}
+export function db(){if(!database){const dir=process.env.AUTH_DATA_DIR||path.join(process.cwd(),'data');mkdirSync(dir,{recursive:true,mode:0o700});database=new DatabaseSync(path.join(dir,'accounts.sqlite'));database.exec(`PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,name TEXT,email TEXT UNIQUE,cpf_hash TEXT UNIQUE,cpf_encrypted TEXT,birth TEXT,gender TEXT,role TEXT,password TEXT,consent TEXT);`);}return database;}
+
 export const digest=(s:string)=>createHash('sha256').update(s).digest('hex');
+/** Chave usada para criptografar o CPF e gerar o hash que impede CPF duplicado. */
 export function secret(){const key=process.env.AUTH_SECRET;if(!key||key.length<32)throw new Error('Cadastro indisponível: configure AUTH_SECRET no servidor.');return createHash('sha256').update(key).digest();}
 export function encrypt(value:string){const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',secret(),iv);return [iv.toString('hex'),Buffer.concat([cipher.update(value,'utf8'),cipher.final()]).toString('hex'),cipher.getAuthTag().toString('hex')].join(':');}
-export function hashPassword(value:string){const salt=randomBytes(16).toString('hex');return salt+':'+scryptSync(value,salt,64).toString('hex');}
-export function verify(value:string,stored:string){const [salt,hash]=stored.split(':');return timingSafeEqual(scryptSync(value,salt,64),Buffer.from(hash,'hex'));}
+export const cpfHash=(cpf:string)=>digest(secret().toString('hex')+cpf);
 export function validCpf(s:string){if(!/^\d{11}$/.test(s)||/^(\d)\1+$/.test(s))return false;for(let n=9;n<11;n++){let sum=0;for(let i=0;i<n;i++)sum+=Number(s[i])*(n+1-i);let digit=(sum*10)%11;if(digit===10)digit=0;if(digit!==Number(s[n]))return false;}return true;}
 export function ageOf(birth:string){if(!/^\d{4}-\d{2}-\d{2}$/.test(birth))return -1;const d=new Date(birth+'T12:00:00Z');if(!Number.isFinite(+d)||d.toISOString().slice(0,10)!==birth)return -1;const now=new Date();return now.getUTCFullYear()-d.getUTCFullYear()-(now.toISOString().slice(5,10)<birth.slice(5)?1:0);}
-export async function currentUser(){const token=(await cookies()).get('arca_session')?.value;if(!token)return null;return db().prepare('SELECT u.id,u.name,u.email,u.role FROM users u JOIN sessions s ON s.user_id=u.id WHERE s.token=? AND s.expires>?').get(digest(token),Date.now())||null;}
-export async function session(id:string){const token=randomBytes(32).toString('hex');db().prepare('DELETE FROM sessions WHERE expires<?').run(Date.now());db().prepare('INSERT INTO sessions VALUES(?,?,?)').run(digest(token),id,Date.now()+7*86400000);(await cookies()).set('arca_session',token,{httpOnly:true,secure:process.env.NODE_ENV==='production',sameSite:'lax',path:'/',maxAge:7*86400});}
+
+export type SessionUser={id:string;name:string;email:string;role:string};
+
+/** Usuário logado (sessão do Supabase com e-mail confirmado + perfil), ou null. */
+export async function currentUser():Promise<SessionUser|null>{
+  if(!supabaseConfigured())return null;
+  const {data:{user}}=await (await authClient()).auth.getUser();
+  if(!user?.email||!user.email_confirmed_at)return null;
+  const {data:p}=await adminClient().from('profiles').select('name,role').eq('id',user.id).maybeSingle();
+  if(!p)return null;
+  const u={id:user.id,name:String(p.name),email:user.email,role:String(p.role)};
+  mirror(u);
+  return u;
+}
+
+// Mantém o nome do cliente disponível para o painel do consultor e os atendimentos (tabelas locais).
+function mirror(u:SessionUser){try{db().prepare('INSERT INTO users(id,name,email,role) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,email=excluded.email,role=excluded.role').run(u.id,u.name,u.email,u.role);}catch{}}
+
 export function checkOrigin(req:Request){const origin=req.headers.get('origin');const expected=process.env.APP_ORIGIN||new URL(req.url).origin;if(origin!==expected)throw new Error('Origem da solicitação inválida.');}
-export function throttle(key:string,limit=10){const now=Date.now();db().prepare('DELETE FROM attempts WHERE expires<?').run(now);db().prepare('INSERT INTO attempts VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET count=count+1').run(digest(key),now+15*60000);const r=db().prepare('SELECT count FROM attempts WHERE key=?').get(digest(key));if(Number(r?.count)>limit)throw new Error('Muitas tentativas. Aguarde 15 minutos.');}
+
+// Limite de tentativas em memória (por instância do servidor). O Supabase aplica os próprios limites de envio de e-mail e login.
+const g=globalThis as unknown as {__attempts?:Map<string,{count:number;expires:number}>};
+const attempts=g.__attempts??=new Map();
+export function throttle(key:string,limit=10){
+  const now=Date.now(),k=digest(key);
+  if(attempts.size>5000)for(const [a,v] of attempts)if(v.expires<now)attempts.delete(a);
+  const cur=attempts.get(k);const next=cur&&cur.expires>now?{count:cur.count+1,expires:cur.expires}:{count:1,expires:now+15*60000};
+  attempts.set(k,next);
+  if(next.count>limit)throw new Error('Muitas tentativas. Aguarde 15 minutos.');
+}

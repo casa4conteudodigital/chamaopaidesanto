@@ -1,12 +1,13 @@
-export const modules = [
+import {terreiroGroupHref} from './site';
+export type Module = {n:string;title:string;tag:string;href:string;text:string;external?:boolean};
+export const modules: Module[] = [
  {n:'01',title:'Vídeo Passes',tag:'Gratuito',href:'/passes/',text:'Sete passes online gratuitos para diferentes momentos e intenções.'},
  {n:'02',title:'Astral 15',tag:'Pago · a partir de R$ 10',href:'/astral-15/',text:'Uma, três ou cinco perguntas para começar a conversa.'},
  {n:'03',title:'Consultas Particulares',tag:'Pago · valor a confirmar',href:'/consultas/',text:'Escolha seu consultor e prepare seu pedido de atendimento.'},
- {n:'04',title:'Espaço dos Especialistas',tag:'Consultas pagas · conheça os perfis',href:'/consultores/',text:'Pais e mães de santo, tarólogos e astrólogos.'},
- {n:'05',title:'IA do Pai Vinny',tag:'Gratuito + assinatura · em preparação',href:'/ia/',text:'Conheça a proposta de acolhimento com inteligência artificial.'},
- {n:'06',title:'Terreiro Caboclo Estrela Dourada',tag:'Gratuito · comunidade',href:'/terreiro-vivo/',text:'Você participa de qualquer lugar do Brasil e do mundo.'},
- {n:'07',title:'Ensinamentos de Umbanda',tag:'Gratuito',href:'/biblioteca/',text:'Orações, banhos e caminhos de conhecimento.'},
- {n:'08',title:'Seu signo com os Búzios',tag:'Mensal · gratuito',href:'/signos/',text:'Uma leitura mensal, apresentada pelo Pai Vinny.'},
+ {n:'04',title:'Espaço dos Especialistas',tag:'Consultas pagas · conheça os perfis',href:'/consultores/',text:'Escolha o Pai ou a Mãe de Santo da sua preferência!'},
+  {n:'06',title:'Terreiro Caboclo Estrela Dourada',tag:'Gratuito · comunidade',href:'/terreiro-vivo/',text:'Giras e atividades do Terreiro'},
+ {n:'07',title:'Grupo do WhatsApp do Terreiro',tag:'Gratuito · comunidade',href:terreiroGroupHref,external:true,text:'Receba os avisos das giras e das atividades da casa.'},
+  {n:'08',title:'Previsões do Pai!',tag:'Mensal · gratuito',href:'/signos/',text:'Uma leitura mensal, apresentada pelo Pai Vinny.'},
 ];
 export const articles = [
  {slug:'um-momento-de-oracao',title:'Um momento para a oração',category:'Orações',tradition:'Acolhimento',intro:'Uma pausa para organizar a atenção e encontrar suas palavras.',body:['Este texto é uma sugestão editorial de reflexão, ainda sem revisão do Pai Vinny. Escolha um lugar tranquilo e uma posição confortável. Você pode fechar os olhos ou manter o olhar em um ponto à sua frente.','Diga com suas próprias palavras aquilo que deseja agradecer e aquilo que precisa acolher. Não há uma frase obrigatória. Respeite sua tradição e o seu modo de viver a espiritualidade.','Ao terminar, observe como está se sentindo e escolha um pequeno cuidado possível para o seu dia.'],status:'Exemplo editorial'},

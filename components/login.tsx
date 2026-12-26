@@ -2,7 +2,7 @@
 import {useEffect,useState,type FormEvent,type ReactNode} from 'react';
 import Link from 'next/link';
 import {AnimatePresence,motion,useReducedMotion} from 'motion/react';
-import {Mail,Lock,Eye,EyeOff,UserRound,IdCard,Calendar,Users,MessageCircle,ShieldCheck,LoaderCircle,ArrowRight,ArrowLeft,Sparkles,Wallet,Radio,Inbox,HeartHandshake,Moon} from 'lucide-react';
+import {Mail,Lock,Eye,EyeOff,UserRound,IdCard,Calendar,Users,MessageCircle,ShieldCheck,LoaderCircle,ArrowRight,ArrowLeft,Sparkles,Wallet,Radio,Inbox,HeartHandshake,Moon,MailCheck,RotateCw} from 'lucide-react';
 import {useAccessibility} from './accessibility';
 
 const ease=[.22,1,.36,1] as const;
@@ -35,6 +35,9 @@ function Field({label,icon,children,hint}:{label:string;icon:ReactNode;children:
 
 export function LoginForm(){
   const [register,setRegister]=useState(false),[role,setRole]=useState<Role|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[birth,setBirth]=useState(''),[show,setShow]=useState(false),[errorKey,setErrorKey]=useState(0);
+  // Etapa do código: o e-mail precisa ser confirmado antes do primeiro acesso.
+  const [pending,setPending]=useState<{email:string;notice?:string}|null>(null),[code,setCode]=useState(''),[cooldown,setCooldown]=useState(0),[info,setInfo]=useState('');
+  useEffect(()=>{if(cooldown<=0)return;const t=setTimeout(()=>setCooldown(c=>c-1),1000);return()=>clearTimeout(t);},[cooldown]);
   const reduced=useReducedMotion();const {motionOff}=useAccessibility();const off=!!(reduced||motionOff);
   const t=(d=0,duration=.6)=>({duration:off?0:duration,delay:off?0:d,ease});
   // Perfil já indicado pelo link (ex.: ?perfil=consultor ou vindo do painel) pula a escolha.
@@ -42,15 +45,33 @@ export function LoginForm(){
   const aside=asideFor[role??'none'];
   const age=birth?new Date().getFullYear()-Number(birth.slice(0,4))-(new Date().toISOString().slice(5,10)<birth.slice(5)?1:0):null;
 
+  const fail=(e:unknown,fallback:string)=>{setError(e instanceof Error&&e.message?e.message:fallback);setErrorKey(k=>k+1);};
+  async function call(body:object){
+    const r=await fetch('/api/auth/',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||'Não foi possível continuar.');return d;
+  }
+  function done(){
+    const next=new URLSearchParams(location.search).get('next');
+    location.assign(next&&/^\/(?!\/)/.test(next)&&!next.includes('\\')?next:role==='consultor'?'/painel/':'/conta/');
+  }
   async function submit(e:FormEvent<HTMLFormElement>){
-    e.preventDefault();setBusy(true);setError('');const f=new FormData(e.currentTarget);
+    e.preventDefault();setBusy(true);setError('');setInfo('');const f=new FormData(e.currentTarget);
     try{
-      const r=await fetch('/api/auth/',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...Object.fromEntries(f),role,consent:f.get('consent')==='on',action:register?'register':'login'})});
-      const d=await r.json();if(!r.ok)throw new Error(d.error);
-      const next=new URLSearchParams(location.search).get('next');
-      location.assign(next&&/^\/(?!\/)/.test(next)&&!next.includes('\\')?next:role==='consultor'?'/painel/':'/conta/');
-    }catch(e){setError(e instanceof Error&&e.message?e.message:'Erro ao entrar.');setErrorKey(k=>k+1);}
+      const d=await call({...Object.fromEntries(f),role,consent:f.get('consent')==='on',action:register?'register':'login'});
+      if(d.pending){setPending({email:d.email,notice:d.notice});setCode('');setCooldown(60);return;}
+      done();
+    }catch(e){fail(e,'Erro ao entrar.');}
     finally{setBusy(false);}
+  }
+  async function confirm(e:FormEvent<HTMLFormElement>){
+    e.preventDefault();if(!pending)return;setBusy(true);setError('');setInfo('');
+    try{await call({action:'verify',email:pending.email,code});done();}
+    catch(e){fail(e,'Código inválido.');setBusy(false);}
+  }
+  async function resend(){
+    if(!pending||cooldown>0)return;setError('');setInfo('');
+    try{await call({action:'resend',email:pending.email});setCooldown(60);setInfo('Enviamos um novo código. Confira também a caixa de spam.');}
+    catch(e){fail(e,'Não foi possível reenviar.');}
   }
   const collapse={initial:{opacity:0,height:0},animate:{opacity:1,height:'auto'},exit:{opacity:0,height:0},transition:t(0,.4)};
 
@@ -97,6 +118,29 @@ export function LoginForm(){
             </div>
             <p className="auth-foot-note"><ShieldCheck size={15} aria-hidden="true"/>Primeira vez? Você cria sua conta no próximo passo. Exclusivo para maiores de 18 anos.</p>
             <p className="auth-back"><Link href="/">← Voltar ao site</Link></p>
+          </motion.div> : pending ? <motion.div key="code" {...slide} className="auth-code-step">
+            <span className="auth-code-icon" aria-hidden="true"><MailCheck size={30}/></span>
+            <p className="eyebrow">CONFIRME SEU E-MAIL</p>
+            <h1>Falta só <em>um passo</em></h1>
+            <p className="auth-intro">{pending.notice||'Enviamos um código de 6 dígitos para'} <strong>{pending.email}</strong>. Digite-o abaixo para ativar sua conta.</p>
+            <form onSubmit={confirm} className="auth-form">
+              <label className="auth-field"><span className="auth-label">Código de confirmação</span>
+                <input className="auth-code-input" name="code" value={code} onChange={e=>setCode(e.target.value.replace(/\D/g,'').slice(0,10))}
+                  inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6,10}" required autoFocus placeholder="000000" aria-describedby="code-help"/>
+              </label>
+              <small id="code-help" className="auth-code-help">O código vale por 1 hora. Não chegou? Confira a caixa de spam ou promoções.</small>
+              <AnimatePresence>
+                {error&&<motion.p key={errorKey} role="alert" className="auth-error" initial={{opacity:0,x:0}} animate={off?{opacity:1}:{opacity:1,x:[0,-8,8,-5,5,0]}} exit={{opacity:0}} transition={t(0,.45)}>{error}</motion.p>}
+              </AnimatePresence>
+              {info&&<p role="status" className="auth-info">{info}</p>}
+              <button className="button primary full auth-submit" disabled={busy||code.length<6}>
+                {busy?<><LoaderCircle className="auth-spin" size={18} aria-hidden="true"/>Confirmando…</>:<>Confirmar e entrar<ArrowRight size={18} aria-hidden="true"/></>}
+              </button>
+            </form>
+            <div className="auth-code-actions">
+              <button type="button" className="auth-link-button" onClick={resend} disabled={cooldown>0}><RotateCw size={15} aria-hidden="true"/>{cooldown>0?`Reenviar código em ${cooldown}s`:'Reenviar código'}</button>
+              <button type="button" className="auth-link-button" onClick={()=>{setPending(null);setError('');setInfo('');}}><ArrowLeft size={15} aria-hidden="true"/>Usar outro e-mail</button>
+            </div>
           </motion.div> : <motion.div key={`form-${role}`} {...slide}>
             <div className={`auth-as ${role}`}>
               <span className="role-icon small" aria-hidden="true">{role==='consultor'?<Moon size={16}/>:<HeartHandshake size={16}/>}</span>

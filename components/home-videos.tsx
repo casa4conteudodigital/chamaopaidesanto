@@ -110,7 +110,6 @@ export default function HomeVideos({videos=passVideos}:{videos?:PassVideo[]}){
     </div>}
 
     <div className="pass-info" aria-live="polite">
-      <p className="eyebrow">PASSE {String(index+1).padStart(2,'0')} / {String(total).padStart(2,'0')}</p>
       <h3>{current.title}</h3>
       <p>{current.description}</p>
       <span className="caption">{current.src

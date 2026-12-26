@@ -2,7 +2,7 @@
 import {createContext,useContext,useEffect,useState,useRef,type ReactNode} from 'react';
 import {flushSync} from 'react-dom';
 import {Sun,Moon,Contrast,Accessibility,RotateCcw,X,Type,Link2,BookOpen,MousePointer2,Rows3,Sparkles,Minus,Plus,Keyboard} from 'lucide-react';
-import {PREFS_KEY} from './prefs-script';
+import {PREFS_KEY,BASE_FONT} from './prefs-script';
 
 type Preferences={theme:'light'|'dark';font:number;contrast:boolean;reduce:boolean;spacing:boolean;links:boolean;readable:boolean;ruler:boolean;cursor:boolean};
 type Toggle='contrast'|'reduce'|'spacing'|'links'|'readable'|'ruler'|'cursor';
@@ -14,7 +14,7 @@ function applyToDocument(p:Preferences,systemReduced:boolean){
   const h=document.documentElement;
   h.dataset.theme=p.theme;h.dataset.contrast=String(p.contrast);h.dataset.motion=p.reduce||systemReduced?'reduced':'full';
   h.dataset.spacing=String(p.spacing);h.dataset.links=String(p.links);h.dataset.readable=String(p.readable);h.dataset.cursor=String(p.cursor);
-  h.style.fontSize=p.font===100?'':`${p.font}%`;
+  h.style.fontSize=p.font===100?'':`${p.font*BASE_FONT/100}%`;
 }
 
 export function AccessibilityProvider({children}:{children:ReactNode}){
