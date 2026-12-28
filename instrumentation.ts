@@ -3,6 +3,8 @@
 // - Em produção, faz backup do banco local 5 minutos após ligar e depois a cada 12 horas.
 export async function register() {
   if (process.env.NEXT_RUNTIME !== 'nodejs') return;
+  // Na Vercel o site só repassa os pedidos ao Render: relógio, conferências e backups rodam lá.
+  if (process.env.VERCEL) return;
   const {ensureTicker} = await import('./lib/live');
   ensureTicker();
   // Perfis de contas apagadas saem do ar sozinhos (a cada hora).

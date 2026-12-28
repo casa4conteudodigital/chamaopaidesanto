@@ -1,0 +1,42 @@
+# Configuração do site na Render (Blueprint). Render > New > Blueprint > escolha este repositório.
+# Usa o Dockerfile e um disco persistente em /data (carteira, pedidos e consultas ao vivo).
+# Disco exige plano pago (Starter ou acima); no plano gratuito os dados se perdem a cada reinício.
+services:
+  - type: web
+    name: chama-o-pai
+    runtime: docker
+    plan: starter
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health/
+    disk:
+      name: dados
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      # "sync: false" = a Render pede o valor na criação; copie do .env.local.
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: AUTH_SECRET
+        sync: false
+      - key: APP_ORIGIN
+        sync: false
+      - key: LIVEKIT_URL
+        sync: false
+      - key: LIVEKIT_API_KEY
+        sync: false
+      - key: LIVEKIT_API_SECRET
+        sync: false
+      - key: CONSULTANT_ACCOUNTS
+        sync: false
+      - key: ADMIN_EMAILS
+        sync: false
+      - key: PAGBANK_ENV
+        value: sandbox
+      - key: PAGBANK_TOKEN
+        sync: false
+      - key: PAYMENTS_SIMULATE
+        value: "0"
