@@ -30,17 +30,17 @@ const roles:{id:Role;icon:typeof HeartHandshake;title:string;text:string;tags:st
   {id:'consultor',icon:Moon,title:'Sou consultor',text:'Atendo pelo Chama o Pai: chamados e respostas.',tags:['Painel ao vivo','Respostas','Histórico']},
 ];
 
-function Field({label,icon,children,hint}:{label:string;icon:ReactNode;children:ReactNode;hint?:ReactNode}){
+export function Field({label,icon,children,hint}:{label:string;icon:ReactNode;children:ReactNode;hint?:ReactNode}){
   return <label className="auth-field"><span className="auth-label">{label}</span><span className="auth-input">{icon}{children}</span>{hint}</label>;
 }
 
-function Eye2({shown,toggle,what}:{shown:boolean;toggle:()=>void;what:string}){
+export function Eye2({shown,toggle,what}:{shown:boolean;toggle:()=>void;what:string}){
   return <button type="button" className="auth-eye" onClick={e=>{e.preventDefault();toggle();}} aria-label={shown?`Ocultar ${what}`:`Mostrar ${what}`} aria-pressed={shown} title={shown?'Ocultar':'Mostrar'}>{shown?<EyeOff size={18}/>:<Eye size={18}/>}</button>;
 }
 
 /** Lista de requisitos que vai ficando verde enquanto a pessoa digita. */
-function PasswordRules({value}:{value:string}){
-  return <ul id="pw-rules-hint" className="pw-rules" aria-label="Requisitos da senha">{passwordRules.map(r=>{const ok=r.test(value);return <li key={r.id} className={ok?'ok':''}>{ok?<Check size={14} aria-hidden="true"/>:<X size={14} aria-hidden="true"/>}<span>{r.label}</span><span className="sr-only">{ok?' (cumprido)':' (falta)'}</span></li>;})}</ul>;
+export function PasswordRules({value,id='pw-rules-hint'}:{value:string;id?:string}){
+  return <ul id={id} className="pw-rules" aria-label="Requisitos da senha">{passwordRules.map(r=>{const ok=r.test(value);return <li key={r.id} className={ok?'ok':''}>{ok?<Check size={14} aria-hidden="true"/>:<X size={14} aria-hidden="true"/>}<span>{r.label}</span><span className="sr-only">{ok?' (cumprido)':' (falta)'}</span></li>;})}</ul>;
 }
 
 /** Pop-up com o que falta na senha (aparece ao tentar criar a conta sem cumprir os requisitos). */
@@ -64,6 +64,8 @@ function PasswordDialog({open,value,mismatch,onClose}:{open:boolean;value:string
 export function LoginForm(){
   const [register,setRegister]=useState(false),[role,setRole]=useState<Role|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[birth,setBirth]=useState(''),[show,setShow]=useState(false),[show2,setShow2]=useState(false),[pw,setPw]=useState(''),[pw2,setPw2]=useState(''),[pwDialog,setPwDialog]=useState(false),[errorKey,setErrorKey]=useState(0);
   // Etapa do código: o e-mail precisa ser confirmado antes do primeiro acesso.
+  // Esqueci a senha: etapa 'email' pede o e-mail; etapa 'code' recebe o código e a nova senha.
+  const [forgot,setForgot]=useState<{step:'email'}|{step:'code';email:string}|null>(null),[forgotEmail,setForgotEmail]=useState('');
   const [pending,setPending]=useState<{email:string;notice?:string}|null>(null),[code,setCode]=useState(''),[cooldown,setCooldown]=useState(0),[info,setInfo]=useState('');
   useEffect(()=>{if(cooldown<=0)return;const t=setTimeout(()=>setCooldown(c=>c-1),1000);return()=>clearTimeout(t);},[cooldown]);
   const reduced=useReducedMotion();const {motionOff}=useAccessibility();const off=!!(reduced||motionOff);
@@ -78,9 +80,32 @@ export function LoginForm(){
     const r=await fetch('/api/auth/',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||'Não foi possível continuar.');return d;
   }
-  function done(){
+  function done(as:string|null=role){
     const next=new URLSearchParams(location.search).get('next');
-    location.assign(next&&/^\/(?!\/)/.test(next)&&!next.includes('\\')?next:role==='consultor'?'/painel/':'/conta/');
+    location.assign(next&&/^\/(?!\/)/.test(next)&&!next.includes('\\')?next:as==='consultor'?'/painel/':'/conta/');
+  }
+  function openForgot(){
+    const typed=(document.querySelector('.auth-form input[name="email"]') as HTMLInputElement|null)?.value||'';
+    setForgotEmail(typed);setForgot({step:'email'});setError('');setInfo('');setPw('');setPw2('');setShow(false);setShow2(false);setCode('');
+  }
+  function closeForgot(){setForgot(null);setError('');setInfo('');setPw('');setPw2('');setCode('');}
+  async function sendReset(e?:FormEvent<HTMLFormElement>){
+    e?.preventDefault();const email=forgot?.step==='code'?forgot.email:forgotEmail.trim();
+    if(cooldown>0&&forgot?.step==='code')return;
+    setBusy(true);setError('');setInfo('');
+    try{
+      await call({action:'forgot',email});
+      setForgot({step:'code',email});setCooldown(60);
+      setInfo(forgot?.step==='code'?'Enviamos um novo código. Confira também a caixa de spam.':'');
+    }catch(e){fail(e,'Não foi possível enviar o código.');}
+    finally{setBusy(false);}
+  }
+  async function saveReset(e:FormEvent<HTMLFormElement>){
+    e.preventDefault();if(forgot?.step!=='code')return;
+    if(missingRules(pw).length||pw!==pw2){setError('');setPwDialog(true);return;}
+    setBusy(true);setError('');setInfo('');
+    try{const d=await call({action:'reset',email:forgot.email,code,password:pw,confirm:pw2});done(d.user?.role??role);}
+    catch(e){fail(e,'Não foi possível criar a nova senha.');setBusy(false);}
   }
   async function submit(e:FormEvent<HTMLFormElement>){
     e.preventDefault();
@@ -172,6 +197,53 @@ export function LoginForm(){
               <button type="button" className="auth-link-button" onClick={resend} disabled={cooldown>0}><RotateCw size={15} aria-hidden="true"/>{cooldown>0?`Reenviar código em ${cooldown}s`:'Reenviar código'}</button>
               <button type="button" className="auth-link-button" onClick={()=>{setPending(null);setError('');setInfo('');}}><ArrowLeft size={15} aria-hidden="true"/>Usar outro e-mail</button>
             </div>
+          </motion.div> : forgot ? <motion.div key={`forgot-${forgot.step}`} {...slide} className="auth-code-step">
+            <span className="auth-code-icon" aria-hidden="true"><KeyRound size={30}/></span>
+            <p className="eyebrow">RECUPERAR ACESSO</p>
+            {forgot.step==='email'?<>
+              <h1>Esqueceu a <em>senha?</em></h1>
+              <p className="auth-intro">Digite o e-mail da sua conta. Vamos enviar um código de 6 dígitos para você criar uma nova senha.</p>
+              <form onSubmit={sendReset} className="auth-form">
+                <Field label="E-mail da conta" icon={<Mail size={18} aria-hidden="true"/>}><input name="forgot-email" type="email" autoComplete="email" required maxLength={254} placeholder="voce@email.com" value={forgotEmail} onChange={e=>setForgotEmail(e.target.value)} autoFocus/></Field>
+                <AnimatePresence>
+                {error&&<motion.p key={errorKey} role="alert" className="auth-error" initial={{opacity:0,x:0}} animate={off?{opacity:1}:{opacity:1,x:[0,-8,8,-5,5,0]}} exit={{opacity:0}} transition={t(0,.45)}>{error}</motion.p>}
+              </AnimatePresence>
+                <button className="button primary full auth-submit" disabled={busy}>
+                  {busy?<><LoaderCircle className="auth-spin" size={18} aria-hidden="true"/>Enviando…</>:<>Enviar código<ArrowRight size={18} aria-hidden="true"/></>}
+                </button>
+              </form>
+            </>:<>
+              <h1>Crie sua <em>nova senha</em></h1>
+              <p className="auth-intro">Se existir uma conta com <strong>{forgot.email}</strong>, enviamos um código de 6 dígitos para esse e-mail. Digite o código e escolha a nova senha.</p>
+              <form onSubmit={saveReset} className="auth-form">
+                <label className="auth-field"><span className="auth-label">Código recebido por e-mail</span>
+                  <input className="auth-code-input" name="code" value={code} onChange={e=>setCode(e.target.value.replace(/\D/g,'').slice(0,10))}
+                    inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6,10}" required autoFocus placeholder="000000" aria-describedby="reset-code-help"/>
+                </label>
+                <small id="reset-code-help" className="auth-code-help">O código vale por 1 hora. Não chegou? Confira a caixa de spam ou promoções.</small>
+                <Field label="Nova senha" icon={<Lock size={18} aria-hidden="true"/>} hint={<PasswordRules value={pw} id="reset-rules-hint"/>}>
+                  <input id="auth-password" name="password" type={show?'text':'password'} autoComplete="new-password" required maxLength={PASSWORD_MAX} value={pw} onChange={e=>setPw(e.target.value)} aria-describedby="reset-rules-hint"/>
+                  <Eye2 shown={show} toggle={()=>setShow(!show)} what="nova senha"/>
+                </Field>
+                <Field label="Confirme a nova senha" icon={<Lock size={18} aria-hidden="true"/>} hint={pw2?<small className={pw===pw2?'auth-ok':'auth-warn'}>{pw===pw2?'As senhas são iguais.':'As senhas ainda não são iguais.'}</small>:undefined}>
+                  <input id="auth-confirm" name="confirm" type={show2?'text':'password'} autoComplete="new-password" required maxLength={PASSWORD_MAX} value={pw2} onChange={e=>setPw2(e.target.value)}/>
+                  <Eye2 shown={show2} toggle={()=>setShow2(!show2)} what="confirmação da nova senha"/>
+                </Field>
+                <AnimatePresence>
+                {error&&<motion.p key={errorKey} role="alert" className="auth-error" initial={{opacity:0,x:0}} animate={off?{opacity:1}:{opacity:1,x:[0,-8,8,-5,5,0]}} exit={{opacity:0}} transition={t(0,.45)}>{error}</motion.p>}
+              </AnimatePresence>
+                {info&&<p role="status" className="auth-info">{info}</p>}
+                <button className="button primary full auth-submit" disabled={busy||code.length<6}>
+                  {busy?<><LoaderCircle className="auth-spin" size={18} aria-hidden="true"/>Salvando…</>:<>Salvar nova senha e entrar<ArrowRight size={18} aria-hidden="true"/></>}
+                </button>
+                <PasswordDialog open={pwDialog} value={pw} mismatch={!!pw2&&pw!==pw2||!pw2} onClose={()=>{setPwDialog(false);document.getElementById(missingRules(pw).length?'auth-password':'auth-confirm')?.focus();}}/>
+              </form>
+              <div className="auth-code-actions">
+                <button type="button" className="auth-link-button" onClick={()=>sendReset()} disabled={cooldown>0||busy}><RotateCw size={15} aria-hidden="true"/>{cooldown>0?`Reenviar código em ${cooldown}s`:'Reenviar código'}</button>
+                <button type="button" className="auth-link-button" onClick={()=>{setForgot({step:'email'});setForgotEmail(forgot.email);setError('');setInfo('');}}><ArrowLeft size={15} aria-hidden="true"/>Usar outro e-mail</button>
+              </div>
+            </>}
+            <p className="auth-back"><button type="button" className="auth-link-button" onClick={closeForgot}><ArrowLeft size={15} aria-hidden="true"/>Voltar para o login</button></p>
           </motion.div> : <motion.div key={`form-${role}`} {...slide}>
             <div className={`auth-as ${role}`}>
               <span className="role-icon small" aria-hidden="true">{role==='consultor'?<Moon size={16}/>:<HeartHandshake size={16}/>}</span>
@@ -202,6 +274,7 @@ export function LoginForm(){
                 <input id="auth-password" name="password" type={show?'text':'password'} autoComplete={register?'new-password':'current-password'} required maxLength={PASSWORD_MAX} value={pw} onChange={e=>setPw(e.target.value)} aria-describedby={register?'pw-rules-hint':undefined}/>
                 <Eye2 shown={show} toggle={()=>setShow(!show)} what="senha"/>
               </Field>
+              {!register&&<p className="auth-forgot"><button type="button" className="auth-link-button" onClick={openForgot}>Esqueci minha senha</button></p>}
 
               <AnimatePresence initial={false}>
                 {register&&<motion.div key="register-bottom" className="auth-group" {...collapse}>
