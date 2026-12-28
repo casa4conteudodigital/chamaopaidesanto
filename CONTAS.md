@@ -15,21 +15,21 @@ As chaves do Supabase ficam só no servidor. O navegador fala apenas com `/api/a
 
 ## Configurar (uma vez)
 
-### 1. Variáveis na Vercel (Project Settings > Environment Variables)
+### 1. Variáveis no Railway (Variables; passo a passo em PUBLICAR-HOJE.md)
 | Variável | Onde pegar |
 |---|---|
 | `SUPABASE_URL` | Supabase > Project Settings > API > Project URL |
 | `SUPABASE_ANON_KEY` | chave **anon** ou **publishable** |
 | `SUPABASE_SERVICE_ROLE_KEY` | chave **service_role** ou **secret** (nunca divulgue) |
 | `AUTH_SECRET` | gere com `openssl rand -base64 48`. **Não troque depois** (os CPFs ficariam ilegíveis) |
-| `APP_ORIGIN` | `https://chamaopaidesanto.vercel.app` (ou o domínio definitivo) |
+| `APP_ORIGIN` | `https://SEU-ENDERECO` (ou o domínio definitivo) |
 
 Depois de salvar, faça um novo deploy.
 
 ### 2. Banco, código por e-mail e modelo de e-mail
 Rode, na pasta do projeto:
 ```
-SUPABASE_ACCESS_TOKEN=sbp_... SUPABASE_PROJECT_REF=xxxxxxxx SITE_URL=https://chamaopaidesanto.vercel.app \
+SUPABASE_ACCESS_TOKEN=sbp_... SUPABASE_PROJECT_REF=xxxxxxxx SITE_URL=https://SEU-ENDERECO \
 node scripts/supabase-setup.mjs
 ```
 - `SUPABASE_ACCESS_TOKEN`: supabase.com > Account > **Access Tokens** > Generate new token.

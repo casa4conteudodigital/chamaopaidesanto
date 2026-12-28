@@ -5,19 +5,31 @@
 //   3. aplica o e-mail estilizado de boas-vindas (supabase/templates/confirmacao.html);
 //   4. (opcional) configura o SMTP próprio, necessário para enviar e-mails a qualquer pessoa.
 //
-// Uso:
-//   SUPABASE_ACCESS_TOKEN=sbp_... SUPABASE_PROJECT_REF=abcd1234 SITE_URL=https://chamaopaidesanto.vercel.app \
-//   [SMTP_HOST=smtp.resend.com SMTP_PORT=465 SMTP_USER=resend SMTP_PASS=... SMTP_FROM=contato@seudominio.com.br] \
+// Uso (mais simples): preencha no .env.local SUPABASE_ACCESS_TOKEN, SITE_URL e as linhas SMTP_*, depois rode
+//   npm run supabase:setup
+// O código do projeto (SUPABASE_PROJECT_REF) é tirado do SUPABASE_URL. Também aceita tudo pela linha de comando:
+//   SUPABASE_ACCESS_TOKEN=sbp_... SITE_URL=https://seu-site [SMTP_HOST=... SMTP_PORT=465 SMTP_USER=... SMTP_PASS=... SMTP_FROM=...] \
 //   node scripts/supabase-setup.mjs
 //
-// SUPABASE_ACCESS_TOKEN: painel do Supabase > Account > Access Tokens (token pessoal, não é a chave do projeto).
-// SUPABASE_PROJECT_REF: o código do projeto na URL do painel (supabase.com/dashboard/project/<ref>).
+// SUPABASE_ACCESS_TOKEN: supabase.com > Account > Access Tokens (token pessoal, não é a chave do projeto).
 import {readFileSync, readdirSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const env = process.env;
+// Também lê o .env.local (o que vier na linha de comando tem prioridade).
+const env = {...process.env};
+try {
+  for (const line of readFileSync(join(root, '.env.local'), 'utf8').split('\n')) {
+    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)$/);
+    if (!m || env[m[1]]) continue;
+    let v = m[2].trim();
+    v = /^["']/.test(v) ? v.slice(1, v.indexOf(v[0], 1)) : v.replace(/\s+#.*$/, '').trim();
+    if (v) env[m[1]] = v;
+  }
+} catch {}
+if (!env.SUPABASE_PROJECT_REF && env.SUPABASE_URL) env.SUPABASE_PROJECT_REF = new URL(env.SUPABASE_URL).hostname.split('.')[0];
+if (!env.SITE_URL && env.APP_ORIGIN && !/localhost/.test(env.APP_ORIGIN)) env.SITE_URL = env.APP_ORIGIN;
 const token = env.SUPABASE_ACCESS_TOKEN, ref = env.SUPABASE_PROJECT_REF;
 const site = (env.SITE_URL || '').replace(/\/$/, '');
 if (!token || !ref || !site) {
