@@ -15,6 +15,16 @@ e `instrumentation.ts` (relógio da cobrança por minuto + backup automático).
 4. **Settings → Networking → Generate Domain** (porta **3000**). Anote o endereço, ex.: `https://chamaopai.up.railway.app`.
    Domínio próprio: **Custom Domain**, e crie no seu DNS o registro CNAME que o Railway mostrar.
 
+
+## Alternativa: Render (no lugar do Railway)
+1. **render.com → New → Blueprint** → escolha o repositório. O arquivo `render.yaml` já cria o serviço com o `Dockerfile`,
+   a verificação em `/api/health/` e o **disco em `/data`** (plano **Starter** ou acima: o gratuito não tem disco).
+2. A Render pede os valores das variáveis: copie do `.env.local`. `APP_ORIGIN` = o endereço `https://….onrender.com`
+   (ou o domínio próprio), sem barra no final.
+3. Mudou uma variável depois? **Environment → Save, rebuild and deploy**.
+
+**Vercel não serve para este site**: lá não existe disco, e a carteira, os pedidos e as consultas se perdem.
+
 ## 2. Variáveis (aba **Variables → Raw Editor**)
 Copie do `.env.local`, trocando o que está indicado:
 ```

@@ -34,7 +34,18 @@ export async function currentUser():Promise<SessionUser|null>{
 // Mantém o nome do cliente disponível para o painel do consultor e os atendimentos (tabelas locais).
 function mirror(u:SessionUser){try{db().prepare('DELETE FROM users WHERE email=? AND id<>?').run(u.email,u.id);db().prepare('INSERT INTO users(id,name,email,role) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,email=excluded.email,role=excluded.role').run(u.id,u.name,u.email,u.role);}catch{}}
 
-export function checkOrigin(req:Request){const origin=req.headers.get('origin');const expected=process.env.APP_ORIGIN||new URL(req.url).origin;if(origin!==expected)throw new Error('Origem da solicitação inválida.');}
+// Proteção contra formulários enviados de outros sites: o navegador informa a origem da página que enviou.
+// Aceita o endereço de APP_ORIGIN (sem diferença por barra final ou maiúsculas) e o próprio endereço pelo qual o site foi acessado.
+export function checkOrigin(req:Request){
+  const origin=(req.headers.get('origin')||'').toLowerCase();
+  const norm=(u:string)=>u.trim().replace(/\/+$/,'').toLowerCase();
+  const allowed=new Set<string>();
+  if(process.env.APP_ORIGIN)allowed.add(norm(process.env.APP_ORIGIN));
+  const host=req.headers.get('x-forwarded-host')||req.headers.get('host');
+  if(host){const proto=(req.headers.get('x-forwarded-proto')||new URL(req.url).protocol.replace(':','')).split(',')[0].trim();allowed.add(norm(`${proto}://${host.split(',')[0].trim()}`));}
+  else allowed.add(norm(new URL(req.url).origin));
+  if(!origin||!allowed.has(origin))throw new Error('Origem da solicitação inválida.');
+}
 
 // Limite de tentativas em memória (por instância do servidor). O Supabase aplica os próprios limites de envio de e-mail e login.
 const g=globalThis as unknown as {__attempts?:Map<string,{count:number;expires:number}>};
