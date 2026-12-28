@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="pt-BR" xmlns="http://www.w3.org/1999/xhtml">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="x-apple-disable-message-reformatting">
+<meta name="color-scheme" content="light only">
+<meta name="supported-color-schemes" content="light">
+<title>Código para criar uma nova senha · Chama o Pai</title>
+<style>
+  @media (max-width: 520px) {
+    .card { padding: 32px 22px !important; }
+    .title { font-size: 28px !important; }
+    .code { font-size: 34px !important; letter-spacing: 8px !important; }
+  }
+</style>
+</head>
+<body style="margin:0;padding:0;background:#f3eefb;-webkit-text-size-adjust:100%;">
+  <!-- Texto de pré-visualização (aparece ao lado do assunto na caixa de entrada). -->
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0;color:#f3eefb;">
+    Seu código para criar uma nova senha: {{ .Token }}
+  </div>
+
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#f3eefb;">
+    <tr>
+      <td align="center" style="padding:32px 14px;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;">
+
+          <!-- Topo roxo com a marca -->
+          <tr>
+            <td align="center" style="background:#211037;background-image:linear-gradient(160deg,#2b1645 0%,#211037 55%,#3a1d63 100%);border-radius:22px 22px 0 0;padding:34px 24px 30px;">
+              <img src="{{ .SiteURL }}/icon-192.png" width="64" height="64" alt="" style="display:block;border:0;border-radius:50%;margin:0 auto 14px;background:#ffffff;">
+              <div style="font-family:'Lora',Georgia,'Times New Roman',serif;font-size:26px;line-height:1.1;color:#ffffff;letter-spacing:-0.3px;">chama o pai</div>
+              <div style="font-family:Georgia,'Times New Roman',serif;font-size:11px;letter-spacing:3px;color:#f6d85c;margin-top:6px;">TERREIRO VIRTUAL</div>
+            </td>
+          </tr>
+
+          <!-- Conteúdo -->
+          <tr>
+            <td class="card" style="background:#ffffff;padding:40px 40px 34px;border-left:1px solid #e8def6;border-right:1px solid #e8def6;">
+              <p style="margin:0 0 10px;font-family:Georgia,'Times New Roman',serif;font-size:12px;letter-spacing:2.5px;color:#6636c9;font-weight:bold;">RECUPERAÇÃO DE ACESSO</p>
+              <h1 class="title" style="margin:0 0 18px;font-family:'Lora',Georgia,'Times New Roman',serif;font-weight:normal;font-size:32px;line-height:1.2;color:#211037;">
+                Vamos criar uma nova senha{{ if .Data.name }}, {{ .Data.name }}{{ end }}.
+              </h1>
+              <p style="margin:0 0 16px;font-family:Georgia,'Times New Roman',serif;font-size:16px;line-height:1.7;color:#4a3d5c;">
+                Recebemos um pedido para trocar a senha da sua conta no <strong style="color:#211037;">Chama o Pai</strong>. Sua conta, seus créditos e seus atendimentos continuam guardados.
+              </p>
+              <p style="margin:0 0 26px;font-family:Georgia,'Times New Roman',serif;font-size:16px;line-height:1.7;color:#4a3d5c;">
+                Para criar a nova senha, digite este código no site:
+              </p>
+
+              <!-- Código -->
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                <tr>
+                  <td align="center" style="background:#f7f2ff;border:1px solid #e1d3f7;border-radius:16px;padding:22px 12px;">
+                    <div class="code" style="font-family:'Courier New',Courier,monospace;font-size:40px;line-height:1;font-weight:bold;letter-spacing:12px;color:#4c249d;padding-left:12px;">{{ .Token }}</div>
+                    <div style="font-family:Georgia,'Times New Roman',serif;font-size:13px;color:#7a6c8c;margin-top:12px;">O código vale por 1 hora.</div>
+                  </td>
+                </tr>
+              </table>
+
+              <!-- Linha dourada -->
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:30px 0 22px;">
+                <tr><td style="height:2px;line-height:2px;font-size:0;background:#f6d85c;background-image:linear-gradient(90deg,#6636c9,#f6d85c);">&nbsp;</td></tr>
+              </table>
+
+              <p style="margin:0 0 8px;font-family:'Lora',Georgia,'Times New Roman',serif;font-size:19px;font-style:italic;color:#211037;">Com carinho,</p>
+              <p style="margin:0;font-family:Georgia,'Times New Roman',serif;font-size:15px;line-height:1.6;color:#4a3d5c;">
+                Vinny de Logun e toda a família do<br>Terreiro Caboclo Estrela Dourada
+              </p>
+            </td>
+          </tr>
+
+          <!-- Rodapé -->
+          <tr>
+            <td style="background:#faf7ff;border:1px solid #e8def6;border-top:0;border-radius:0 0 22px 22px;padding:22px 40px 26px;">
+              <p style="margin:0 0 8px;font-family:Georgia,'Times New Roman',serif;font-size:13px;line-height:1.6;color:#7a6c8c;">
+                Não foi você que pediu? Pode ignorar este e-mail com tranquilidade: sua senha atual continua valendo e nada muda sem o código.
+              </p>
+              <p style="margin:0;font-family:Georgia,'Times New Roman',serif;font-size:13px;line-height:1.6;color:#7a6c8c;">
+                <a href="{{ .SiteURL }}" style="color:#6636c9;text-decoration:underline;">Chama o Pai</a> · Acolher. Conectar. Cuidar.
+              </p>
+            </td>
+          </tr>
+
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>

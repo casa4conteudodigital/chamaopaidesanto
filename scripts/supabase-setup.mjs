@@ -63,6 +63,8 @@ const config = {
   mailer_otp_exp: 3600,
   mailer_subjects_confirmation: 'Seu código de confirmação · Chama o Pai',
   mailer_templates_confirmation_content: readFileSync(join(root, 'supabase/templates/confirmacao.html'), 'utf8'),
+  mailer_subjects_recovery: 'Código para criar uma nova senha · Chama o Pai',
+  mailer_templates_recovery_content: readFileSync(join(root, 'supabase/templates/recuperacao.html'), 'utf8'),
 };
 
 // 4. SMTP próprio (sem ele, o Supabase só envia para os e-mails da equipe do projeto e poucas mensagens por hora).
@@ -78,6 +80,7 @@ if (env.SMTP_HOST) {
 await api('PATCH', '/config/auth', config);
 console.log('✓ Confirmação de e-mail por código ligada (6 dígitos, válido por 1 hora).');
 console.log('✓ Modelo de e-mail "Confirm signup" aplicado.');
+console.log('✓ Modelo de e-mail "Reset Password" (código para nova senha) aplicado.');
 console.log(env.SMTP_HOST ? `✓ SMTP configurado (${env.SMTP_HOST}).` : '! SMTP não configurado: o Supabase só enviará e-mails para membros da equipe do projeto.');
 
 const current = await api('GET', '/config/auth');

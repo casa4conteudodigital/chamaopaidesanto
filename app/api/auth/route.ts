@@ -2,19 +2,21 @@ import {NextResponse} from 'next/server';
 import {encrypt,cpfHash,validCpf,ageOf,currentUser,checkOrigin,throttle,secret} from '@/lib/auth-server';
 import {authClient,adminClient,AuthUnavailable} from '@/lib/supabase';
 import {missingRules,PASSWORD_MAX} from '@/lib/password';
+import {isAdmin} from '@/lib/profiles';
 export const runtime='nodejs';export const dynamic='force-dynamic';
 
 const ok=(body:object)=>NextResponse.json(body,{headers:{'Cache-Control':'no-store'}});
 class Fail extends Error{constructor(message:string,public status=400,public code?:string){super(message);}}
 const GENDERS=['Masculino','Feminino','Outro','Prefiro não informar'];
 // Mensagens de duplicidade: cada e-mail e cada CPF só podem ter UMA conta (cliente ou consultor).
-const EMAIL_TAKEN='Este e-mail já tem uma conta no Chama o Pai. Use "Entrar" ou, se esqueceu a senha, fale com a equipe.';
+const EMAIL_TAKEN='Este e-mail já tem uma conta no Chama o Pai. Use "Entrar" ou, se esqueceu a senha, clique em "Esqueci minha senha".';
 const CPF_TAKEN='Este CPF já está cadastrado em outra conta. Cada CPF pode ter só uma conta: entre com o e-mail dela ou fale com a equipe.';
 // Uma conta não confirmada segura o CPF por este tempo; depois disso, outro cadastro pode usá-lo.
 const UNCONFIRMED_HOLD_MS=24*3600*1000;
 
 export async function GET(){
-  try{return ok({user:await currentUser()});}catch{return ok({user:null});}
+  // admin: a pessoa está na lista ADMIN_EMAILS e pode aprovar perfis de consultores.
+  try{const user=await currentUser();return ok({user:user&&{...user,admin:isAdmin(user)}});}catch{return ok({user:null});}
 }
 
 export async function POST(req:Request){
@@ -25,6 +27,22 @@ export async function POST(req:Request){
     const supabase=await authClient();
 
     if(b.action==='logout'){await supabase.auth.signOut({scope:'local'});return ok({ok:true});}
+
+    // Troca de senha de quem já está logado: confere a senha atual antes de trocar.
+    if(b.action==='change_password'){
+      const user=await currentUser();
+      if(!user)throw new Fail('Entre na sua conta para trocar a senha.',401);
+      throttle('change:'+user.id,6);
+      const current=String(b.current||''),password=String(b.password||'');
+      if(!current||current.length>PASSWORD_MAX)throw new Fail('Digite a sua senha atual.',400,'wrong_password');
+      checkNewPassword(password,b.confirm);
+      if(current===password)throw new Fail('A nova senha precisa ser diferente da senha atual.',400,'same_password');
+      const {error:wrong}=await supabase.auth.signInWithPassword({email:user.email,password:current});
+      if(wrong)throw new Fail('A senha atual está incorreta. Se não lembra dela, saia da conta e use "Esqueci minha senha".',400,'wrong_password');
+      const {error}=await supabase.auth.updateUser({password});
+      if(error)throw updateError(error.code,error.message);
+      return ok({ok:true});
+    }
 
     const email=String(b.email||'').trim().toLowerCase();
     if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||email.length>254)throw new Fail('Confira o e-mail informado.');
@@ -37,6 +55,32 @@ export async function POST(req:Request){
       let r=await supabase.auth.verifyOtp({email,token,type:'email'});
       if(r.error)r=await supabase.auth.verifyOtp({email,token,type:'signup'});
       if(r.error)throw new Fail('Código inválido ou expirado. Confira o e-mail ou peça um novo código.');
+      const user=await currentUser();
+      if(!user){await supabase.auth.signOut({scope:'local'});throw new Fail('Não encontramos o cadastro desta conta. Fale com a equipe.');}
+      return ok({user});
+    }
+
+    // Esqueci a senha, passo 1: envia um código de 6 dígitos para o e-mail.
+    if(b.action==='forgot'){
+      throttle('forgot:'+email,4);
+      const {error}=await supabase.auth.resetPasswordForEmail(email);
+      if(error&&/rate limit|too many|seconds/i.test(error.message))throw new Fail('Aguarde um minuto antes de pedir um novo código.',429);
+      if(error&&/sending|smtp/i.test(error.message))throw new Fail('Não conseguimos enviar o e-mail agora. Tente novamente em instantes.',502);
+      // A resposta é a mesma exista ou não uma conta com este e-mail, para não revelar quem tem cadastro.
+      return ok({sent:true,email});
+    }
+
+    // Esqueci a senha, passo 2: confere o código, grava a nova senha e já entra na conta.
+    if(b.action==='reset'){
+      const token=String(b.code||'').replace(/\D/g,'');
+      if(token.length<6||token.length>10)throw new Fail('Digite o código de 6 dígitos que enviamos para o seu e-mail.');
+      const password=String(b.password||'');
+      checkNewPassword(password,b.confirm);
+      const {error:bad}=await supabase.auth.verifyOtp({email,token,type:'recovery'});
+      if(bad)throw new Fail('Código inválido ou expirado. Confira o e-mail ou peça um novo código.');
+      const {error}=await supabase.auth.updateUser({password});
+      // Se a pessoa escolheu a mesma senha de antes, ela continua valendo e a conta já está aberta.
+      if(error&&error.code!=='same_password')throw updateError(error.code,error.message);
       const user=await currentUser();
       if(!user){await supabase.auth.signOut({scope:'local'});throw new Fail('Não encontramos o cadastro desta conta. Fale com a equipe.');}
       return ok({user});
@@ -106,6 +150,20 @@ export async function POST(req:Request){
     const status=e instanceof Fail?e.status:400;
     return NextResponse.json({error:e instanceof Error?e.message:'Não foi possível continuar.',code:e instanceof Fail?e.code:undefined},{status});
   }
+}
+
+/** Nova senha: mesmos requisitos do cadastro e confirmação igual. */
+function checkNewPassword(password:string,confirm:unknown){
+  if(!password||password.length>PASSWORD_MAX)throw new Fail('Digite a nova senha.',400,'weak_password');
+  const missing=missingRules(password);
+  if(missing.length)throw new Fail(`Sua nova senha precisa ter: ${missing.map(r=>r.label[0].toLowerCase()+r.label.slice(1)).join('; ')}.`,400,'weak_password');
+  if(confirm!==password)throw new Fail('A nova senha e a confirmação não são iguais.',400,'mismatch');
+}
+function updateError(code:string|undefined,message:string){
+  if(code==='same_password'||/different from the old/i.test(message))return new Fail('A nova senha precisa ser diferente da senha atual.',400,'same_password');
+  if(code==='weak_password'||/password/i.test(message))return new Fail('Escolha uma senha mais forte: letras maiúsculas e minúsculas, número e símbolo.',400,'weak_password');
+  if(code==='reauthentication_needed')return new Fail('Por segurança, saia da conta e use "Esqueci minha senha" para criar a nova senha.',400);
+  return new Fail('Não foi possível trocar a senha agora. Tente novamente em instantes.',502);
 }
 
 function signUpError(message:string){
