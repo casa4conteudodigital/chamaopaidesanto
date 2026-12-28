@@ -5,6 +5,9 @@ export async function register() {
   if (process.env.NEXT_RUNTIME !== 'nodejs') return;
   const {ensureTicker} = await import('./lib/live');
   ensureTicker();
+  // Perfis de contas apagadas saem do ar sozinhos (a cada hora).
+  const {hideDeletedAccounts} = await import('./lib/profiles');
+  setInterval(() => { hideDeletedAccounts().catch(e => console.error('[perfis] conferência falhou:', e instanceof Error ? e.message : e)); }, 3600_000).unref?.();
 
   if (process.env.NODE_ENV !== 'production' || process.env.BACKUP_DISABLED === '1') return;
   if (!process.env.AUTH_DATA_DIR) console.warn('[aviso] AUTH_DATA_DIR não definido: o banco local pode se perder a cada deploy. Use um disco persistente.');

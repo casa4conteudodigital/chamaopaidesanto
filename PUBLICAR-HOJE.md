@@ -27,6 +27,7 @@ LIVEKIT_URL=wss://...
 LIVEKIT_API_KEY=...
 LIVEKIT_API_SECRET=...
 CONSULTANT_ACCOUNTS=pai-vinny=EMAIL-DA-CONTA-DO-PAI-VINNY
+ADMIN_EMAILS=EMAILS-DA-EQUIPE    (quem aprova perfis em /admin/consultores/, separados por vírgula)
 PAGBANK_ENV=sandbox              (production quando a conta PagBank de produção for aprovada)
 PAGBANK_TOKEN=...
 PAYMENTS_SIMULATE=0
@@ -54,6 +55,14 @@ O Gmail envia até ~500 e-mails por dia. Com domínio próprio, troque depois po
 - Cadastre uma conta com um e-mail de fora da equipe e confirme que o código chega.
 - Faça uma consulta de teste por vídeo entre duas contas (cliente e Pai Vinny).
 - Nos registros do Railway (**Deployments → View logs**), cerca de 5 minutos depois de ligar aparece `[backup] ... salvo no disco e no Supabase Storage`.
+
+## Perfis de consultores
+1. O consultor cria a conta escolhendo **Consultor** em /login/ e abre **Minha conta → Meu perfil público** (`/painel/perfil/`).
+2. Preenche foto, capa, com o que trabalha, especialidades, frase de apresentação e biografia, e clica **Enviar para aprovação**.
+3. Alguém da equipe (e-mail em `ADMIN_EMAILS`) entra no site e abre **`/admin/consultores/`**: aprova, pede ajustes (com observação) ou tira do ar.
+4. Aprovado, o perfil aparece em /consultores/ e o consultor pode ficar online em /painel/ para receber consultas ao vivo.
+- Preço por minuto: único para todos, em `lib/billing-config.ts` (`LIVE_RATE`).
+- Fotos e capas ficam no Supabase Storage, bucket público `perfis` (criado sozinho no primeiro envio).
 
 ## Backup e restauração
 - A cada 12 horas o banco é copiado para `/data/backups` (últimas 7) e para o **Supabase → Storage → bucket `backups`** (privado, últimas 30).

@@ -12,8 +12,9 @@
 import {randomUUID} from 'node:crypto';
 import {AccessToken, RoomServiceClient, TrackSource, WebhookReceiver} from 'livekit-server-sdk';
 import {store, transaction, entry, walletTotal, BillingError, consultantSlugFor, type User} from './billing';
-import {consultants} from './consultants';
-import {liveRates, liveModes, LIVE_MIN_START_MINUTES, LIVE_LOW_BALANCE_MINUTES, LIVE_REQUEST_TIMEOUT_S, LIVE_MAX_MINUTES, cents, type LiveMode} from './billing-config';
+import {listConsultants, findConsultant, consultantName} from './profiles';
+import type {PresenceStats} from './profile-options';
+import {rateFor, liveModes, LIVE_MIN_START_MINUTES, LIVE_LOW_BALANCE_MINUTES, LIVE_REQUEST_TIMEOUT_S, LIVE_MAX_MINUTES, cents, type LiveMode} from './billing-config';
 
 type Row = Record<string, unknown>;
 const OPEN = ['requested', 'accepted', 'active'];
@@ -37,6 +38,8 @@ function live() {
       CREATE INDEX IF NOT EXISTS live_consultant ON live_sessions(consultant, status);
       CREATE TABLE IF NOT EXISTS live_messages(id TEXT PRIMARY KEY, session_id TEXT NOT NULL, author TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS live_messages_session ON live_messages(session_id, created_at);
+      CREATE TABLE IF NOT EXISTS presence_time(slug TEXT NOT NULL, day TEXT NOT NULL, hour INTEGER NOT NULL, seconds INTEGER NOT NULL,
+        PRIMARY KEY(slug, day, hour));
     `);
     ready = true;
   }
@@ -104,16 +107,64 @@ export function consultantState(slug: string): 'online' | 'busy' | 'offline' {
 export function setPresence(user: User, online: boolean) {
   const slug = consultantSlugFor(user);
   if (!slug) throw new BillingError('Conta de consultor ainda não vinculada a um perfil.', 403);
+  const now = Date.now();
+  // Soma o tempo online desde o último sinal (sinais a cada ~20s; intervalo maior que PRESENCE_TTL não conta).
+  const prev = live().prepare('SELECT * FROM consultant_presence WHERE slug=?').get(slug) as Row | undefined;
+  if (prev && Number(prev.online) && now - Number(prev.last_seen) <= PRESENCE_TTL) {
+    const {day, hour} = localTime(now);
+    live().prepare('INSERT INTO presence_time VALUES(?,?,?,?) ON CONFLICT(slug, day, hour) DO UPDATE SET seconds=seconds+excluded.seconds')
+      .run(slug, day, hour, Math.round((now - Number(prev.last_seen)) / 1000));
+  }
   live().prepare('INSERT INTO consultant_presence VALUES(?,?,?) ON CONFLICT(slug) DO UPDATE SET online=excluded.online, last_seen=excluded.last_seen')
-    .run(slug, online ? 1 : 0, Date.now());
+    .run(slug, online ? 1 : 0, now);
   return slug;
+}
+
+// ---------- Tempo na plataforma ----------
+
+const TZ = 'America/Sao_Paulo';
+const fmt = new Intl.DateTimeFormat('en-CA', {timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23'});
+function localTime(t: number) {
+  const p = Object.fromEntries(fmt.formatToParts(t).map(x => [x.type, x.value]));
+  return {day: `${p.year}-${p.month}-${p.day}`, hour: Number(p.hour)};
+}
+const PERIODS = [
+  {label: 'Madrugada', range: '0h–6h', from: 0, to: 6}, {label: 'Manhã', range: '6h–12h', from: 6, to: 12},
+  {label: 'Tarde', range: '12h–18h', from: 12, to: 18}, {label: 'Noite', range: '18h–24h', from: 18, to: 24},
+];
+const WEEKDAYS = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
+const joinPt = (a: string[]) => a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} e ${a[a.length - 1]}`;
+
+/** Quanto e quando o consultor costuma ficar online (últimos 30 dias, horário de Brasília). */
+export function presenceStats(slug: string, since?: number): PresenceStats {
+  const from = localTime(Date.now() - 30 * 86400_000).day;
+  const rows = live().prepare('SELECT day, hour, seconds FROM presence_time WHERE slug=? AND day>=?').all(slug, from) as Row[];
+  const first = live().prepare('SELECT MIN(day) AS d FROM presence_time WHERE slug=?').get(slug) as Row;
+  const total = rows.reduce((a, r) => a + Number(r.seconds), 0);
+  const share = (n: number) => total ? Math.round(n / total * 100) : 0;
+  const periods = PERIODS.map(p => ({label: p.label, range: p.range,
+    share: share(rows.filter(r => Number(r.hour) >= p.from && Number(r.hour) < p.to).reduce((a, r) => a + Number(r.seconds), 0))}));
+  const byDay = WEEKDAYS.map((label, i) => ({label,
+    share: share(rows.filter(r => new Date(`${r.day}T12:00:00Z`).getUTCDay() === i).reduce((a, r) => a + Number(r.seconds), 0))}));
+  const weekdays = [...byDay.slice(1), byDay[0]]; // seg → dom
+  const firstDay = first?.d ? Date.parse(`${first.d}T12:00:00Z`) : null;
+  // Resumo: períodos e dias com presença relevante (acima de 20% / 12% do tempo).
+  const topPeriods = [...periods].sort((a, b) => b.share - a.share).filter((p, i) => p.share >= 20 || (i === 0 && p.share > 0)).slice(0, 2);
+  const topDays = [...weekdays].sort((a, b) => b.share - a.share).filter(d => d.share >= 12).slice(0, 3)
+    .sort((a, b) => weekdays.indexOf(a) - weekdays.indexOf(b));
+  const usual = total < 1800 ? null : [joinPt(topPeriods.map(p => p.label)), topDays.length && topDays.length < 7 ? joinPt(topDays.map(d => d.label)) : ''].filter(Boolean).join(' · ');
+  return {
+    since: since && firstDay ? Math.min(since, firstDay) : since || firstDay,
+    hours30: Math.round(total / 360) / 10, activeDays30: new Set(rows.map(r => String(r.day))).size,
+    periods, weekdays, usual,
+  };
 }
 
 /** Disponibilidade pública de todos os consultores com valor por minuto. */
 export function liveDirectory() {
   ensureTicker();
   tickAll();
-  return consultants.filter(c => !c.demo && liveRates[c.slug]).map(c => ({slug: c.slug, name: c.name, rate: liveRates[c.slug], state: consultantState(c.slug)}));
+  return listConsultants().filter(c => !c.demo).map(c => ({slug: c.slug, name: c.name, rate: rateFor(c.slug), state: consultantState(c.slug)}));
 }
 
 // ---------- Ciclo da consulta ----------
@@ -121,9 +172,9 @@ export function liveDirectory() {
 export function createSession(user: User, consultant: string, mode: string, topic: string) {
   ensureTicker();
   if (user.role !== 'cliente') throw new BillingError('Entre com uma conta de cliente para iniciar uma consulta.', 403);
-  const person = consultants.find(c => c.slug === consultant);
-  const rate = liveRates[consultant];
-  if (!person || person.demo || !rate) throw new BillingError('Este consultor não atende ao vivo.');
+  const person = findConsultant(consultant);
+  const rate = rateFor(consultant);
+  if (!person || person.demo) throw new BillingError('Este consultor não atende ao vivo.');
   if (!liveModes.some(m => m.id === mode)) throw new BillingError('Formato de consulta inválido.');
   if (!person.specialties.includes(topic)) throw new BillingError('Modalidade inválida para este consultor.');
   if (mode !== 'chat' && !livekitConfigured()) throw new BillingError('Voz e vídeo ainda não estão disponíveis. Escolha o chat.', 503);
@@ -161,7 +212,7 @@ function finish(s: Row, reason: string, status = 'ended') {
 function bill(s: Row) {
   const id = String(s.id), rate = Number(s.rate), started = Number(s.started_at);
   const due = Math.min(Math.floor((Date.now() - started) / 60_000) + 1, LIVE_MAX_MINUTES);
-  const name = consultants.find(c => c.slug === s.consultant)?.name || String(s.consultant);
+  const name = consultantName(String(s.consultant));
   for (let n = Number(s.billed_minutes) + 1; n <= due; n++) {
     const ok = transaction(() => {
       if (walletTotal(String(s.user_id)) < rate) return false;
@@ -249,14 +300,13 @@ export function sessionView(user: User, id: string) {
   ensureTicker();
   tick(id);
   const {s, side} = load(user, id);
-  const person = consultants.find(c => c.slug === s.consultant);
   const rate = Number(s.rate), billed = Number(s.billed_minutes);
   const client = side === 'consultor' ? live().prepare('SELECT name FROM users WHERE id=?').get(String(s.user_id)) as Row | undefined : undefined;
   const balance = side === 'cliente' ? walletTotal(user.id) : undefined;
   const messages = live().prepare('SELECT id, author, body, created_at FROM live_messages WHERE session_id=? ORDER BY created_at LIMIT 500').all(id);
   return {
     id, side, status: s.status, mode: s.mode, topic: s.topic, rate,
-    consultant: person?.name || s.consultant, clientName: client ? String(client.name).split(' ')[0] : undefined,
+    consultant: consultantName(String(s.consultant)), clientName: client ? String(client.name).split(' ')[0] : undefined,
     createdAt: s.created_at, acceptedAt: s.accepted_at, startedAt: s.started_at, endedAt: s.ended_at, endReason: s.end_reason,
     billedMinutes: billed, total: billed * rate, balance,
     minutesLeft: balance === undefined ? undefined : Math.floor(balance / rate),
@@ -276,7 +326,7 @@ export function consultantPanel(user: User) {
   const map = (r: Row) => ({id: r.id, status: r.status, mode: r.mode, topic: r.topic, client: String(r.client).split(' ')[0], createdAt: r.created_at, billedMinutes: r.billed_minutes, total: Number(r.billed_minutes) * Number(r.rate), endReason: r.end_reason});
   const presence = live().prepare('SELECT * FROM consultant_presence WHERE slug=?').get(slug) as Row | undefined;
   return {
-    slug, rate: liveRates[slug] || 0, state: consultantState(slug),
+    slug, rate: rateFor(slug), state: consultantState(slug),
     online: Boolean(presence && Number(presence.online) && Number(presence.last_seen) > Date.now() - PRESENCE_TTL),
     requests: rows.filter(r => r.status === 'requested').map(map),
     current: rows.filter(r => r.status === 'accepted' || r.status === 'active').map(map),

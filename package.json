@@ -7,7 +7,8 @@
     "build": "next build --webpack",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "supabase:setup": "node scripts/supabase-setup.mjs"
+    "supabase:setup": "node scripts/supabase-setup.mjs",
+    "conta:remover": "node scripts/remover-conta.mjs"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",
@@ -18,7 +19,8 @@
     "motion": "13.5.0",
     "next": "16.3.8",
     "react": "19.3.0",
-    "react-dom": "19.3.0"
+    "react-dom": "19.3.0",
+    "sharp": "0.35.5"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

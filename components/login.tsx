@@ -1,9 +1,10 @@
 'use client';
-import {useEffect,useState,type FormEvent,type ReactNode} from 'react';
+import {useEffect,useRef,useState,type FormEvent,type ReactNode} from 'react';
 import Link from 'next/link';
 import {AnimatePresence,motion,useReducedMotion} from 'motion/react';
-import {Mail,Lock,Eye,EyeOff,UserRound,IdCard,Calendar,Users,MessageCircle,ShieldCheck,LoaderCircle,ArrowRight,ArrowLeft,Sparkles,Wallet,Radio,Inbox,HeartHandshake,Moon,MailCheck,RotateCw} from 'lucide-react';
+import {Mail,Lock,Eye,EyeOff,UserRound,IdCard,Calendar,Users,MessageCircle,ShieldCheck,LoaderCircle,ArrowRight,ArrowLeft,Sparkles,Wallet,Radio,Inbox,HeartHandshake,Moon,MailCheck,RotateCw,Check,X,KeyRound} from 'lucide-react';
 import {useAccessibility} from './accessibility';
+import {passwordRules,missingRules,PASSWORD_MAX} from '@/lib/password';
 
 const ease=[.22,1,.36,1] as const;
 // Posições fixas das estrelas (evita diferença entre servidor e navegador).
@@ -33,8 +34,35 @@ function Field({label,icon,children,hint}:{label:string;icon:ReactNode;children:
   return <label className="auth-field"><span className="auth-label">{label}</span><span className="auth-input">{icon}{children}</span>{hint}</label>;
 }
 
+function Eye2({shown,toggle,what}:{shown:boolean;toggle:()=>void;what:string}){
+  return <button type="button" className="auth-eye" onClick={e=>{e.preventDefault();toggle();}} aria-label={shown?`Ocultar ${what}`:`Mostrar ${what}`} aria-pressed={shown} title={shown?'Ocultar':'Mostrar'}>{shown?<EyeOff size={18}/>:<Eye size={18}/>}</button>;
+}
+
+/** Lista de requisitos que vai ficando verde enquanto a pessoa digita. */
+function PasswordRules({value}:{value:string}){
+  return <ul id="pw-rules-hint" className="pw-rules" aria-label="Requisitos da senha">{passwordRules.map(r=>{const ok=r.test(value);return <li key={r.id} className={ok?'ok':''}>{ok?<Check size={14} aria-hidden="true"/>:<X size={14} aria-hidden="true"/>}<span>{r.label}</span><span className="sr-only">{ok?' (cumprido)':' (falta)'}</span></li>;})}</ul>;
+}
+
+/** Pop-up com o que falta na senha (aparece ao tentar criar a conta sem cumprir os requisitos). */
+function PasswordDialog({open,value,mismatch,onClose}:{open:boolean;value:string;mismatch:boolean;onClose:()=>void}){
+  const ref=useRef<HTMLDialogElement>(null);
+  useEffect(()=>{const d=ref.current;if(!d)return;if(open&&!d.open)d.showModal();if(!open&&d.open)d.close();},[open]);
+  const missing=missingRules(value);
+  return <dialog ref={ref} className="pw-dialog" aria-labelledby="pw-dialog-title" onClose={onClose} onClick={e=>{if(e.target===e.currentTarget)onClose();}}>
+    <div className="pw-dialog-body">
+      <span className="pw-dialog-icon" aria-hidden="true"><KeyRound size={26}/></span>
+      <h2 id="pw-dialog-title">{missing.length?'Sua senha precisa de mais segurança':'As senhas não são iguais'}</h2>
+      {missing.length>0&&<><p>Para proteger sua conta, a senha precisa ter:</p>
+        <ul className="pw-rules big">{passwordRules.map(r=>{const ok=r.test(value);return <li key={r.id} className={ok?'ok':''}>{ok?<Check size={16} aria-hidden="true"/>:<X size={16} aria-hidden="true"/>}<span>{r.label}</span><span className="sr-only">{ok?' (cumprido)':' (falta)'}</span></li>;})}</ul></>}
+      {mismatch&&<p className="pw-mismatch"><X size={16} aria-hidden="true"/>{missing.length?'Além disso, a confirmação está diferente da senha.':'A senha e a confirmação precisam ser exatamente iguais. Use o olho ao lado de cada campo para conferir o que você digitou.'}</p>}
+      <p className="pw-example">Dica: junte duas palavras de que você se lembre, um número e um símbolo. Não use a mesma senha de outros sites.</p>
+      <button type="button" className="button primary full" onClick={onClose} autoFocus>Entendi, vou ajustar</button>
+    </div>
+  </dialog>;
+}
+
 export function LoginForm(){
-  const [register,setRegister]=useState(false),[role,setRole]=useState<Role|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[birth,setBirth]=useState(''),[show,setShow]=useState(false),[errorKey,setErrorKey]=useState(0);
+  const [register,setRegister]=useState(false),[role,setRole]=useState<Role|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[birth,setBirth]=useState(''),[show,setShow]=useState(false),[show2,setShow2]=useState(false),[pw,setPw]=useState(''),[pw2,setPw2]=useState(''),[pwDialog,setPwDialog]=useState(false),[errorKey,setErrorKey]=useState(0);
   // Etapa do código: o e-mail precisa ser confirmado antes do primeiro acesso.
   const [pending,setPending]=useState<{email:string;notice?:string}|null>(null),[code,setCode]=useState(''),[cooldown,setCooldown]=useState(0),[info,setInfo]=useState('');
   useEffect(()=>{if(cooldown<=0)return;const t=setTimeout(()=>setCooldown(c=>c-1),1000);return()=>clearTimeout(t);},[cooldown]);
@@ -55,7 +83,10 @@ export function LoginForm(){
     location.assign(next&&/^\/(?!\/)/.test(next)&&!next.includes('\\')?next:role==='consultor'?'/painel/':'/conta/');
   }
   async function submit(e:FormEvent<HTMLFormElement>){
-    e.preventDefault();setBusy(true);setError('');setInfo('');const f=new FormData(e.currentTarget);
+    e.preventDefault();
+    // Cadastro: confere os requisitos e a confirmação antes de enviar; o que faltar aparece num pop-up.
+    if(register&&(missingRules(pw).length||pw!==pw2)){setError('');setPwDialog(true);return;}
+    setBusy(true);setError('');setInfo('');const f=new FormData(e.currentTarget);
     try{
       const d=await call({...Object.fromEntries(f),role,consent:f.get('consent')==='on',action:register?'register':'login'});
       if(d.pending){setPending({email:d.email,notice:d.notice});setCode('');setCooldown(60);return;}
@@ -167,14 +198,17 @@ export function LoginForm(){
               </AnimatePresence>
 
               <Field label="E-mail" icon={<Mail size={18} aria-hidden="true"/>}><input name="email" type="email" autoComplete="email" required maxLength={254} placeholder="voce@email.com"/></Field>
-              <Field label="Senha" icon={<Lock size={18} aria-hidden="true"/>} hint={<small>Use pelo menos 12 caracteres.</small>}>
-                <input name="password" type={show?'text':'password'} autoComplete={register?'new-password':'current-password'} required minLength={12} maxLength={128}/>
-                <button type="button" className="auth-eye" onClick={()=>setShow(!show)} aria-label={show?'Ocultar senha':'Mostrar senha'} aria-pressed={show}>{show?<EyeOff size={18}/>:<Eye size={18}/>}</button>
+              <Field label="Senha" icon={<Lock size={18} aria-hidden="true"/>} hint={register?<PasswordRules value={pw}/>:undefined}>
+                <input id="auth-password" name="password" type={show?'text':'password'} autoComplete={register?'new-password':'current-password'} required maxLength={PASSWORD_MAX} value={pw} onChange={e=>setPw(e.target.value)} aria-describedby={register?'pw-rules-hint':undefined}/>
+                <Eye2 shown={show} toggle={()=>setShow(!show)} what="senha"/>
               </Field>
 
               <AnimatePresence initial={false}>
                 {register&&<motion.div key="register-bottom" className="auth-group" {...collapse}>
-                  <Field label="Confirme a senha" icon={<Lock size={18} aria-hidden="true"/>}><input name="confirm" type={show?'text':'password'} autoComplete="new-password" required minLength={12} maxLength={128}/></Field>
+                  <Field label="Confirme a senha" icon={<Lock size={18} aria-hidden="true"/>} hint={pw2?<small className={pw===pw2?'auth-ok':'auth-warn'}>{pw===pw2?'As senhas são iguais.':'As senhas ainda não são iguais.'}</small>:undefined}>
+                    <input id="auth-confirm" name="confirm" type={show2?'text':'password'} autoComplete="new-password" required maxLength={PASSWORD_MAX} value={pw2} onChange={e=>setPw2(e.target.value)}/>
+                    <Eye2 shown={show2} toggle={()=>setShow2(!show2)} what="confirmação da senha"/>
+                  </Field>
                   <label className="auth-check"><input type="checkbox" name="consent" required/><span>Confirmo que tenho 18 anos ou mais e li a <Link href="/privacidade/" target="_blank">Política de Privacidade</Link>.</span></label>
                   {role==='consultor'&&<p className="auth-note">O cadastro não publica um perfil nem libera atendimentos automaticamente. A equipe vincula sua conta ao seu perfil depois de conhecer seu trabalho.</p>}
                 </motion.div>}
@@ -187,6 +221,7 @@ export function LoginForm(){
               <button className="button primary full auth-submit" disabled={busy||(register&&age!==null&&age<18)}>
                 {busy?<><LoaderCircle className="auth-spin" size={18} aria-hidden="true"/>Aguarde…</>:<>{register?`Criar conta de ${role}`:'Entrar'}<ArrowRight size={18} aria-hidden="true"/></>}
               </button>
+              <PasswordDialog open={pwDialog} value={pw} mismatch={!!pw2&&pw!==pw2||!pw2} onClose={()=>{setPwDialog(false);document.getElementById(missingRules(pw).length?'auth-password':'auth-confirm')?.focus();}}/>
             </form>
 
             <div className="auth-divider"><span>{register?'Já faz parte?':'Primeira vez aqui?'}</span></div>

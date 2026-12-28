@@ -25,11 +25,11 @@ export const cents = (value: number) =>
   new Intl.NumberFormat('pt-BR', {style: 'currency', currency: 'BRL'}).format(value / 100);
 
 // ---------- Consultas ao vivo (fase 2) ----------
-// Valor por minuto de cada consultor, em centavos. VALORES PROVISÓRIOS: defina os preços reais aqui.
-// Consultor sem valor nesta lista não aparece para atendimento ao vivo.
-export const liveRates: Record<string, number> = {
-  'pai-vinny': 300, // R$ 3,00 por minuto (provisório)
-};
+// Preço único por minuto da plataforma, em centavos (VALOR PROVISÓRIO: defina o preço real aqui).
+export const LIVE_RATE = 300; // R$ 3,00 por minuto
+// Exceções por consultor (opcional). Quem não está aqui cobra o preço único acima.
+export const liveRates: Record<string, number> = {};
+export const rateFor = (slug: string) => liveRates[slug] ?? LIVE_RATE;
 // Saldo mínimo para iniciar, em minutos do consultor escolhido.
 export const LIVE_MIN_START_MINUTES = 5;
 // Aviso de saldo baixo quando restarem estes minutos.

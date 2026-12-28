@@ -1,11 +1,15 @@
 import {NextResponse} from 'next/server';
 import {encrypt,cpfHash,validCpf,ageOf,currentUser,checkOrigin,throttle,secret} from '@/lib/auth-server';
 import {authClient,adminClient,AuthUnavailable} from '@/lib/supabase';
+import {missingRules,PASSWORD_MAX} from '@/lib/password';
 export const runtime='nodejs';export const dynamic='force-dynamic';
 
 const ok=(body:object)=>NextResponse.json(body,{headers:{'Cache-Control':'no-store'}});
 class Fail extends Error{constructor(message:string,public status=400,public code?:string){super(message);}}
 const GENDERS=['Masculino','Feminino','Outro','Prefiro não informar'];
+// Mensagens de duplicidade: cada e-mail e cada CPF só podem ter UMA conta (cliente ou consultor).
+const EMAIL_TAKEN='Este e-mail já tem uma conta no Chama o Pai. Use "Entrar" ou, se esqueceu a senha, fale com a equipe.';
+const CPF_TAKEN='Este CPF já está cadastrado em outra conta. Cada CPF pode ter só uma conta: entre com o e-mail dela ou fale com a equipe.';
 // Uma conta não confirmada segura o CPF por este tempo; depois disso, outro cadastro pode usá-lo.
 const UNCONFIRMED_HOLD_MS=24*3600*1000;
 
@@ -46,10 +50,12 @@ export async function POST(req:Request){
     }
 
     const password=String(b.password||''),role=b.role;
-    if(password.length<12||password.length>128||!['cliente','consultor'].includes(role))throw new Fail('Confira o e-mail, o tipo de conta e a senha (12 a 128 caracteres).');
+    if(!password||password.length>PASSWORD_MAX||!['cliente','consultor'].includes(role))throw new Fail('Confira o e-mail, o tipo de conta e a senha.');
 
     if(b.action==='register'){
       secret();
+      const missing=missingRules(password);
+      if(missing.length)throw new Fail(`Sua senha precisa ter: ${missing.map(r=>r.label[0].toLowerCase()+r.label.slice(1)).join('; ')}.`,400,'weak_password');
       const name=String(b.name||'').trim(),cpf=String(b.cpf||'').replace(/\D/g,''),birth=String(b.birth||''),gender=String(b.gender||'');
       if(name.length<3||name.length>120||!validCpf(cpf)||ageOf(birth)<18||ageOf(birth)>120||!GENDERS.includes(gender)||b.consent!==true||b.confirm!==password)
         throw new Fail('Confira os dados, o CPF, a confirmação da senha e o aceite. Cadastro permitido somente a maiores de 18 anos.');
@@ -60,7 +66,7 @@ export async function POST(req:Request){
       if(owner){
         const {data:{user:o}}=await admin.auth.admin.getUserById(String(owner.id));
         const stale=o&&!o.email_confirmed_at&&Date.now()-Date.parse(o.created_at)>UNCONFIRMED_HOLD_MS;
-        if(o&&o.email!==email&&!stale)throw new Fail('Não foi possível criar a conta com esses dados. Tente entrar ou fale com a equipe.');
+        if(o&&o.email!==email&&!stale)throw new Fail(CPF_TAKEN,409,'cpf_taken');
         if(stale&&o.email!==email)await admin.auth.admin.deleteUser(o.id);
       }
 
@@ -68,11 +74,11 @@ export async function POST(req:Request){
       if(error)throw signUpError(error.message);
       const user=data.user;
       // E-mail já confirmado por outra conta: o Supabase devolve um usuário sem identidades e não envia nada.
-      if(!user||!user.identities?.length)throw new Fail('Não foi possível criar a conta com esses dados. Tente entrar ou fale com a equipe.');
+      if(!user||!user.identities?.length)throw new Fail(EMAIL_TAKEN,409,'email_taken');
       const {error:pe}=await admin.from('profiles').upsert({id:user.id,name,role,cpf_hash:hash,cpf_encrypted:encrypt(cpf),birth,gender,consent_at:new Date().toISOString()});
       if(pe){
         if(!user.email_confirmed_at)await admin.auth.admin.deleteUser(user.id);
-        throw new Fail(pe.code==='23505'?'Não foi possível criar a conta com esses dados. Tente entrar ou fale com a equipe.':'Não foi possível salvar o cadastro. Tente novamente em instantes.',pe.code==='23505'?400:500);
+        throw pe.code==='23505'?new Fail(CPF_TAKEN,409,'cpf_taken'):new Fail('Não foi possível salvar o cadastro. Tente novamente em instantes.',500);
       }
       // Projeto com confirmação de e-mail desligada: já entra direto.
       if(data.session)return ok({user:await currentUser()});
@@ -98,14 +104,14 @@ export async function POST(req:Request){
   }catch(e){
     if(e instanceof AuthUnavailable)return NextResponse.json({error:e.message},{status:503});
     const status=e instanceof Fail?e.status:400;
-    return NextResponse.json({error:e instanceof Error?e.message:'Não foi possível continuar.'},{status});
+    return NextResponse.json({error:e instanceof Error?e.message:'Não foi possível continuar.',code:e instanceof Fail?e.code:undefined},{status});
   }
 }
 
 function signUpError(message:string){
-  if(/already (been )?registered|already exists/i.test(message))return new Fail('Não foi possível criar a conta com esses dados. Tente entrar ou fale com a equipe.');
+  if(/already (been )?registered|already exists/i.test(message))return new Fail(EMAIL_TAKEN,409,'email_taken');
   if(/rate limit|too many/i.test(message))return new Fail('Muitos cadastros em pouco tempo. Aguarde alguns minutos e tente novamente.',429);
-  if(/password/i.test(message))return new Fail('Escolha uma senha mais forte (12 a 128 caracteres, misturando letras e números).');
+  if(/password/i.test(message))return new Fail('Escolha uma senha mais forte: letras maiúsculas e minúsculas, número e símbolo.',400,'weak_password');
   if(/sending|smtp|email/i.test(message))return new Fail('Não conseguimos enviar o e-mail de confirmação agora. Tente novamente em instantes.',502);
   return new Fail('Não foi possível criar a conta agora. Tente novamente em instantes.',502);
 }

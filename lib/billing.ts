@@ -3,7 +3,8 @@
 // (wallet_entries), e cada lançamento tem uma chave única (kind, ref) que impede crédito em dobro.
 import {randomUUID, createHash, timingSafeEqual} from 'node:crypto';
 import {db} from './auth-server';
-import {consultants} from './consultants';
+import {BillingError} from './errors';
+import {findConsultant, consultantName, slugForUser} from './profiles';
 import {creditPackages, questionPackages, ANSWER_DEADLINE_HOURS, ORDER_VALID_DAYS, QUESTION_MAX, ANSWER_MAX, cents} from './billing-config';
 
 export type User = {id: string; name: string; email: string; role: string};
@@ -42,9 +43,7 @@ export function store() {
   return d;
 }
 
-export class BillingError extends Error {
-  constructor(message: string, public status = 400, public code?: string) { super(message); }
-}
+export {BillingError} from './errors';
 
 export function transaction<T>(fn: () => T): T {
   const d = store();
@@ -279,10 +278,7 @@ export function verifyWebhook(headers: Headers, rawBody: string) {
 
 /** Liga a conta de consultor ao perfil: CONSULTANT_ACCOUNTS="pai-vinny=email@exemplo.com,outro=..." */
 export function consultantSlugFor(user: User) {
-  if (user.role !== 'consultor') return null;
-  const map = (process.env.CONSULTANT_ACCOUNTS || '').split(',').map(s => s.trim().split('='));
-  const hit = map.find(([, email]) => email?.trim().toLowerCase() === user.email.toLowerCase());
-  return hit ? hit[0].trim() : null;
+  return slugForUser(user);
 }
 
 const perQuestion = (o: Row) => Math.floor(Number(o.price) / Number(o.count));
@@ -307,8 +303,8 @@ export function settle() {
 
 export function createQuestionOrder(user: User, consultantSlug: string, count: number, topic: string) {
   if (user.role !== 'cliente') throw new BillingError('Entre com uma conta de cliente para contratar.', 403);
-  const person = consultants.find(c => c.slug === consultantSlug);
-  if (!person || person.demo) throw new BillingError('Este consultor não está disponível para atendimento.');
+  const person = findConsultant(consultantSlug);
+  if (!person || person.demo || !person.questions) throw new BillingError('Este consultor não está disponível para atendimento.');
   if (!person.specialties.includes(topic)) throw new BillingError('Modalidade inválida para este consultor.');
   const pkg = questionPackages.find(p => p.count === count);
   if (!pkg) throw new BillingError('Pacote de perguntas inválido.');
@@ -331,11 +327,10 @@ function loadOrder(user: User, id: string) {
 
 function view(o: Row, asConsultant: boolean) {
   const qs = store().prepare('SELECT id, body, answer, status, asked_at, answered_at, deadline FROM questions WHERE order_id=? ORDER BY asked_at').all(String(o.id)) as Row[];
-  const person = consultants.find(c => c.slug === o.consultant);
   const client = asConsultant ? store().prepare('SELECT name FROM users WHERE id=?').get(String(o.user_id)) as Row | undefined : undefined;
   const open = !o.closed_at && Number(o.expires_at) > Date.now();
   return {
-    id: o.id, consultant: person?.name || o.consultant, consultantSlug: o.consultant, topic: o.topic, count: o.count, price: o.price,
+    id: o.id, consultant: consultantName(String(o.consultant)), consultantSlug: o.consultant, topic: o.topic, count: o.count, price: o.price,
     createdAt: o.created_at, expiresAt: o.expires_at, open, remaining: open ? Number(o.count) - qs.length : 0,
     pending: qs.filter(q => q.status === 'aguardando').length, clientName: client ? String(client.name).split(' ')[0] : undefined,
     asConsultant, questions: qs,

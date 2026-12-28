@@ -32,7 +32,7 @@ export async function currentUser():Promise<SessionUser|null>{
 }
 
 // Mantém o nome do cliente disponível para o painel do consultor e os atendimentos (tabelas locais).
-function mirror(u:SessionUser){try{db().prepare('INSERT INTO users(id,name,email,role) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,email=excluded.email,role=excluded.role').run(u.id,u.name,u.email,u.role);}catch{}}
+function mirror(u:SessionUser){try{db().prepare('DELETE FROM users WHERE email=? AND id<>?').run(u.email,u.id);db().prepare('INSERT INTO users(id,name,email,role) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,email=excluded.email,role=excluded.role').run(u.id,u.name,u.email,u.role);}catch{}}
 
 export function checkOrigin(req:Request){const origin=req.headers.get('origin');const expected=process.env.APP_ORIGIN||new URL(req.url).origin;if(origin!==expected)throw new Error('Origem da solicitação inválida.');}
 

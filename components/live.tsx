@@ -305,7 +305,7 @@ export function ConsultantPanel() {
   if (!ready) return null;
   if (!user) return <div className="wallet-empty"><h2>Entre como consultor</h2><button className="button primary" onClick={() => location.assign('/login/?perfil=consultor&next=/painel/')}>Entrar</button></div>;
   if (user.role !== 'consultor') return <div className="wallet-empty"><h2>Área exclusiva de consultores</h2><p>Para conversar com um consultor, escolha uma consulta.</p><Link className="button primary" href="/consultas/">Ver consultas</Link></div>;
-  if (error && !p) return <div className="wallet-empty"><h2>Perfil de consultor ainda não vinculado</h2><p>{error} Peça à equipe para ligar sua conta ao seu perfil público.</p></div>;
+  if (error && !p) return <div className="wallet-empty"><h2>Seu perfil ainda não está publicado</h2><p>Para receber consultas, crie seu perfil público e envie para a equipe aprovar. Depois da aprovação, você pode ficar online aqui.</p><Link className="button primary" href="/painel/perfil/">Criar meu perfil</Link></div>;
   if (!p) return <div className="wallet-loading"><LoaderCircle className="auth-spin" aria-hidden="true"/>Carregando…</div>;
 
   const serverNow = now + offset;
@@ -317,6 +317,7 @@ export function ConsultantPanel() {
         <small>Seu valor: {cents(p.rate)} por minuto{!p.livekit && ' · voz e vídeo aguardam a configuração do LiveKit'}</small></div>
       <button type="button" role="switch" aria-checked={p.online} className="panel-switch" onClick={toggle}><span/><b>{p.online ? 'Online' : 'Offline'}</b></button>
     </section>
+    <p className="panel-links"><Link href="/painel/perfil/">Editar meu perfil público</Link> · <Link href={`/consultores/${p.slug}/`}>Ver como os clientes veem</Link></p>
     {error && <p className="auth-error" role="alert">{error}</p>}
 
     {p.current.map(c => <Link key={c.id} href={`/sala/${c.id}/`} className="panel-current"><Radio size={20} aria-hidden="true"/><span><strong>Consulta em andamento com {c.client}</strong><small>{c.topic} · {liveModes.find(m => m.id === c.mode)?.label}</small></span><ArrowRight size={18} aria-hidden="true"/></Link>)}
