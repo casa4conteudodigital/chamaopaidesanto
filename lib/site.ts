@@ -8,7 +8,7 @@ export const site = {
 export const whatsapp = (message: string) => `https://wa.me/${site.whatsapp}?text=${encodeURIComponent(message)}`;
 // Link de convite do grupo do WhatsApp do Terreiro (https://chat.whatsapp.com/...).
 // Enquanto estiver vazio, o botão abre uma conversa com a casa pedindo para entrar no grupo.
-export const terreiroWhatsappGroup = '';
+export const terreiroWhatsappGroup = 'https://chat.whatsapp.com/EXMGqwsqRy7BycrjEiZvHp';
 export const terreiroGroupHref = terreiroWhatsappGroup || whatsapp('Olá! Quero entrar no grupo do WhatsApp do Terreiro Caboclo Estrela Dourada.');
 export const money = (value: number) => new Intl.NumberFormat('pt-BR', {style:'currency', currency:'BRL'}).format(value);
 export const packages = [
