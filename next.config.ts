@@ -15,7 +15,9 @@ const nextConfig: NextConfig = {
       // Duas regras para manter a barra final das páginas (trailingSlash) e não criar redirecionamento em loop.
       return {
         beforeFiles: [
-          { source: '/:path*/', destination: `${backend}/:path*/` },
+          // A página inicial tem regra própria: na regra abaixo ela viraria "//" e entraria em loop.
+          { source: '/', destination: `${backend}/` },
+          { source: '/:path+/', destination: `${backend}/:path+/` },
           { source: '/:path*', destination: `${backend}/:path*` },
         ],
         afterFiles: [],
