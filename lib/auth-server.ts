@@ -1,5 +1,5 @@
 import {DatabaseSync} from 'node:sqlite';
-import {randomBytes,createHash,createCipheriv} from 'node:crypto';
+import {randomBytes,createHash,createCipheriv,createDecipheriv} from 'node:crypto';
 import {mkdirSync} from 'node:fs';
 import path from 'node:path';
 import {authClient,adminClient,supabaseConfigured} from './supabase';
@@ -13,6 +13,8 @@ export const digest=(s:string)=>createHash('sha256').update(s).digest('hex');
 /** Chave usada para criptografar o CPF e gerar o hash que impede CPF duplicado. */
 export function secret(){const key=process.env.AUTH_SECRET;if(!key||key.length<32)throw new Error('Cadastro indisponível: configure AUTH_SECRET no servidor.');return createHash('sha256').update(key).digest();}
 export function encrypt(value:string){const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',secret(),iv);return [iv.toString('hex'),Buffer.concat([cipher.update(value,'utf8'),cipher.final()]).toString('hex'),cipher.getAuthTag().toString('hex')].join(':');}
+/** Abre um valor cifrado por encrypt(). Devolve null se não for possível (ex.: conta da equipe sem CPF). */
+export function decrypt(value:string){try{const [iv,data,tag]=value.split(':');if(!iv||!data||!tag)return null;const d=createDecipheriv('aes-256-gcm',secret(),Buffer.from(iv,'hex'));d.setAuthTag(Buffer.from(tag,'hex'));return Buffer.concat([d.update(Buffer.from(data,'hex')),d.final()]).toString('utf8');}catch{return null;}}
 export const cpfHash=(cpf:string)=>digest(secret().toString('hex')+cpf);
 export function validCpf(s:string){if(!/^\d{11}$/.test(s)||/^(\d)\1+$/.test(s))return false;for(let n=9;n<11;n++){let sum=0;for(let i=0;i<n;i++)sum+=Number(s[i])*(n+1-i);let digit=(sum*10)%11;if(digit===10)digit=0;if(digit!==Number(s[n]))return false;}return true;}
 export function ageOf(birth:string){if(!/^\d{4}-\d{2}-\d{2}$/.test(birth))return -1;const d=new Date(birth+'T12:00:00Z');if(!Number.isFinite(+d)||d.toISOString().slice(0,10)!==birth)return -1;const now=new Date();return now.getUTCFullYear()-d.getUTCFullYear()-(now.toISOString().slice(5,10)<birth.slice(5)?1:0);}

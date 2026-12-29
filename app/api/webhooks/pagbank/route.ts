@@ -8,7 +8,7 @@ export const runtime = 'nodejs'; export const dynamic = 'force-dynamic';
 export async function POST(req: Request) {
   const raw = await req.text(); // corpo bruto: o hash precisa dele exatamente como chegou
   if (raw.length > 200000) return NextResponse.json({error: 'payload grande demais'}, {status: 413});
-  if (!verifyWebhook(req.headers, raw)) return NextResponse.json({error: 'assinatura inválida'}, {status: 401});
+  if (!(await verifyWebhook(req.headers, raw))) return NextResponse.json({error: 'assinatura inválida'}, {status: 401});
   let body: {id?: string; reference_id?: string} = {};
   try { body = JSON.parse(raw); } catch { return NextResponse.json({ok: true}); }
   const id = String(body.id || '');
