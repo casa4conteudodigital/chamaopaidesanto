@@ -1,12 +1,14 @@
 'use client';
 import {useCallback, useEffect, useState} from 'react';
 import Link from 'next/link';
-import {Wallet as WalletIcon, Plus, ArrowDownLeft, ArrowUpRight, Gift, ShieldCheck, LoaderCircle, CheckCircle2, Clock, XCircle, FlaskConical, Sparkles} from 'lucide-react';
+import {Wallet as WalletIcon, QrCode, CreditCard, ArrowDownLeft, ArrowUpRight, Gift, ShieldCheck, LoaderCircle, CheckCircle2, Clock, XCircle, FlaskConical, Sparkles} from 'lucide-react';
 import {useAuth, loginUrl} from './auth';
 import {cents, type CreditPackage} from '@/lib/billing-config';
+import {PixPayment, type PixView} from './pix-payment';
+import {refreshWalletSummary} from './account-nav';
 
 type Entry = {amount: number; kind: string; description: string; created_at: number};
-type WalletData = {balance: number; entries: Entry[]; pending: number; packages: CreditPackage[]; simulation: boolean; sandbox: boolean};
+type WalletData = {balance: number; entries: Entry[]; pending: number; pix: PixView | null; packages: CreditPackage[]; simulation: boolean; sandbox: boolean};
 type Notice = {tone: 'ok' | 'wait' | 'error'; text: string} | null;
 export const NEXT_KEY = 'chama-after-topup';
 
@@ -48,11 +50,19 @@ export function Wallet() {
     return () => clearInterval(t);
   }, [data?.pending, load]);
 
-  async function buy(packageId: string) {
-    setBusy(packageId); setNotice(null);
-    try { const {url} = await api<{url: string}>('/api/payments/', {packageId}); location.assign(url); }
-    catch (e) { setNotice({tone: 'error', text: (e as Error).message}); setBusy(''); }
+  const [pix, setPix] = useState<PixView | null>(null);
+  // Pix: abre o QR Code na própria página. Cartão: vai para a página segura do PagBank.
+  async function buy(packageId: string, method: 'pix' | 'card') {
+    setBusy(`${method}:${packageId}`); setNotice(null);
+    try {
+      if (method === 'pix') { const r = await api<{pix: PixView}>('/api/payments/', {packageId, method}); setPix(r.pix); setBusy(''); return; }
+      const {url} = await api<{url: string}>('/api/payments/', {packageId, method}); location.assign(url);
+    } catch (e) { setNotice({tone: 'error', text: (e as Error).message}); setBusy(''); }
   }
+  const pixPaid = useCallback(() => {
+    setNotice({tone: 'ok', text: 'Pagamento por Pix confirmado! Seus créditos já estão no saldo.'});
+    load(); refreshWalletSummary();
+  }, [load]);
   async function simulate() {
     setBusy('sim');
     try { await api('/api/payments/simulate/', {id: simId}); setSimId(''); setNotice({tone: 'ok', text: 'Pagamento simulado aprovado. Créditos adicionados.'}); history.replaceState(null, '', '/carteira/'); await load(); }
@@ -73,6 +83,9 @@ export function Wallet() {
     </details>}
     {simId && data?.simulation && <div className="wallet-notice wait wallet-sim"><FlaskConical size={20} aria-hidden="true"/><span><strong>Modo de teste local.</strong> Nenhum pagamento real foi criado.</span><button className="button gold" onClick={simulate} disabled={busy === 'sim'}>{busy === 'sim' ? 'Aprovando…' : 'Simular pagamento aprovado'}</button></div>}
 
+    {pix && <PixPayment key={pix.id} pix={pix} onPaid={pixPaid} onClose={() => { setPix(null); load(); }} onRetry={() => { const pkg = pix.packageId; setPix(null); buy(pkg, 'pix'); }}/>}
+    {!pix && data?.pix && <div className="wallet-notice wait wallet-pix-open"><QrCode size={20} aria-hidden="true"/><span>Você tem um <strong>Pix de {cents(data.pix.amount)}</strong> aguardando pagamento.</span><button className="button primary" onClick={() => setPix(data.pix)}>Ver QR Code</button></div>}
+
     <section className="wallet-hero" aria-labelledby="saldo">
       <div className="wallet-hero-glow" aria-hidden="true"/>
       <span className="eyebrow">SEU SALDO</span>
@@ -83,19 +96,24 @@ export function Wallet() {
     </section>
 
     <section aria-labelledby="comprar">
-      <div className="wallet-heading"><h2 id="comprar">Adicionar créditos</h2><span><ShieldCheck size={16} aria-hidden="true"/>Pix ou cartão pelo PagBank</span></div>
+      <div className="wallet-heading"><h2 id="comprar">Adicionar créditos</h2><span><ShieldCheck size={16} aria-hidden="true"/>Pix na hora ou cartão pelo PagBank</span></div>
       <div className="wallet-packages">
         {(data?.packages || []).map((p, i) => <article key={p.id} className={`wallet-package${i === 1 ? ' featured' : ''}`}>
           <span className="eyebrow">{p.label}</span>
           <strong className="wallet-package-value">{cents(p.amount)}</strong>
           {p.bonus > 0 ? <span className="wallet-bonus"><Gift size={15} aria-hidden="true"/>+ {cents(p.bonus)} de bônus</span> : <span className="wallet-bonus muted">Sem bônus</span>}
           <p>Você recebe <strong>{cents(p.amount + p.bonus)}</strong> em créditos.</p>
-          <button className={`button full ${i === 1 ? 'gold' : 'primary'}`} onClick={() => buy(p.id)} disabled={!!busy}>
-            {busy === p.id ? <><LoaderCircle className="auth-spin" size={17} aria-hidden="true"/>Abrindo pagamento…</> : <><Plus size={17} aria-hidden="true"/>Comprar {cents(p.amount)}</>}
-          </button>
+          <div className="wallet-pay">
+            <button className={`button full ${i === 1 ? 'gold' : 'primary'}`} onClick={() => buy(p.id, 'pix')} disabled={!!busy}>
+              {busy === `pix:${p.id}` ? <><LoaderCircle className="auth-spin" size={17} aria-hidden="true"/>Gerando Pix…</> : <><QrCode size={17} aria-hidden="true"/>Pagar com Pix</>}
+            </button>
+            <button className="button soft full" onClick={() => buy(p.id, 'card')} disabled={!!busy}>
+              {busy === `card:${p.id}` ? <><LoaderCircle className="auth-spin" size={17} aria-hidden="true"/>Abrindo…</> : <><CreditCard size={17} aria-hidden="true"/>Cartão de crédito</>}
+            </button>
+          </div>
         </article>)}
       </div>
-      <p className="caption wallet-legal">Você será levado ao ambiente seguro do PagBank. Créditos não usados podem ser reembolsados em até 7 dias após a compra: fale com a equipe.</p>
+      <p className="caption wallet-legal">No Pix, o QR Code aparece aqui mesmo e o saldo cai assim que o pagamento é confirmado. No cartão, você é levado ao ambiente seguro do PagBank. Créditos não usados podem ser reembolsados em até 7 dias após a compra: fale com a equipe.</p>
     </section>
 
     <section aria-labelledby="extrato" className="wallet-statement">

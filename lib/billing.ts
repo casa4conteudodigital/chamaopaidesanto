@@ -1,8 +1,10 @@
 // Carteira de créditos, pagamentos do PagBank e pedidos do Astral 15.
 // Regra de ouro: o saldo NUNCA é um campo editável. Ele é a soma de lançamentos imutáveis
 // (wallet_entries), e cada lançamento tem uma chave única (kind, ref) que impede crédito em dobro.
-import {randomUUID, createHash, timingSafeEqual} from 'node:crypto';
-import {db} from './auth-server';
+import {randomUUID, createHash, timingSafeEqual, verify as verifySignature, createPublicKey, type KeyObject} from 'node:crypto';
+import QRCode from 'qrcode';
+import {db, decrypt} from './auth-server';
+import {adminClient} from './supabase';
 import {BillingError} from './errors';
 import {findConsultant, consultantName, slugForUser} from './profiles';
 import {creditPackages, questionPackages, ANSWER_DEADLINE_HOURS, ORDER_VALID_DAYS, QUESTION_MAX, ANSWER_MAX, cents} from './billing-config';
@@ -38,6 +40,11 @@ export function store() {
     const cols = (d.prepare('PRAGMA table_info(payments)').all() as Row[]).map(c => String(c.name));
     if (cols.includes('mp_payment_id')) d.exec('ALTER TABLE payments RENAME COLUMN mp_payment_id TO gateway_order_id');
     if (cols.includes('preference_id')) d.exec('ALTER TABLE payments RENAME COLUMN preference_id TO checkout_id');
+    // Pix na tela do site: forma de pagamento, código "copia e cola" e validade do QR Code.
+    const now = (d.prepare('PRAGMA table_info(payments)').all() as Row[]).map(c => String(c.name));
+    if (!now.includes('method')) d.exec("ALTER TABLE payments ADD COLUMN method TEXT NOT NULL DEFAULT 'checkout'");
+    if (!now.includes('pix_text')) d.exec('ALTER TABLE payments ADD COLUMN pix_text TEXT');
+    if (!now.includes('pix_expires')) d.exec('ALTER TABLE payments ADD COLUMN pix_expires INTEGER');
     ready = true;
   }
   return d;
@@ -109,6 +116,7 @@ async function pagbank(path: string, init: RequestInit = {}) {
     cache: 'no-store',
   });
   const body = await res.json().catch(() => ({}));
+  logPagbank(init.method || 'GET', path, init.body, res.status, body);
   if (!res.ok) {
     console.error('PagBank', res.status, path, JSON.stringify(body).slice(0, 800));
     if (res.status === 404) throw new BillingError('Pagamento não encontrado no PagBank.', 404);
@@ -117,12 +125,19 @@ async function pagbank(path: string, init: RequestInit = {}) {
   return body as Row;
 }
 
+/** Registro das chamadas ao PagBank (pedido e resposta), pedido na homologação da conta. Só fora de produção, com PAGBANK_LOG_FILE. */
+function logPagbank(method: string, path: string, request: unknown, status: number, response: unknown) {
+  const file = process.env.PAGBANK_LOG_FILE;
+  if (!file || process.env.NODE_ENV === 'production') return;
+  import('node:fs').then(fs => fs.appendFileSync(file, JSON.stringify({at: new Date().toISOString(), method, url: pagbankBase() + path, request: typeof request === 'string' ? JSON.parse(request) : request ?? null, status, response}) + '\n')).catch(() => {});
+}
+
 /** Cria o checkout do PagBank e devolve a URL da página de pagamento. */
 export async function createPayment(user: User, packageId: string, origin: string) {
   const pkg = creditPackages.find(p => p.id === packageId);
   if (!pkg) throw new BillingError('Pacote de créditos inválido.');
   const id = randomUUID(), now = Date.now();
-  store().prepare('INSERT INTO payments VALUES(?,?,?,?,?,?,?,?,?,?)').run(id, user.id, pkg.id, pkg.amount, pkg.bonus, 'pending', null, null, now, now);
+  store().prepare('INSERT INTO payments(id,user_id,package_id,amount,bonus,status,gateway_order_id,checkout_id,created_at,updated_at,method) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(id, user.id, pkg.id, pkg.amount, pkg.bonus, 'pending', null, null, now, now, 'card');
   if (simulationEnabled()) return `/carteira/?simulacao=${id}`;
   const back = `${origin}/carteira/?pagamento=${id}`;
   const webhook = `${origin}/api/webhooks/pagbank/`;
@@ -132,14 +147,14 @@ export async function createPayment(user: User, packageId: string, origin: strin
     body: JSON.stringify({
       reference_id: id,
       items: [{reference_id: pkg.id, name: `Créditos Chama o Pai ${cents(pkg.amount)}`, quantity: 1, unit_amount: pkg.amount}],
-      payment_methods: [{type: 'PIX'}, {type: 'CREDIT_CARD'}],
+      // O Pix é pago na própria tela do site (createPixPayment); o checkout do PagBank fica só para cartão.
+      payment_methods: [{type: 'CREDIT_CARD'}],
       payment_methods_configs: [{type: 'CREDIT_CARD', config_options: [{option: 'INSTALLMENTS_LIMIT', value: '1'}]}],
       customer_modifiable: true,
       soft_descriptor: 'CHAMAOPAI',
       redirect_url: back,
       return_url: back,
-      notification_urls: [webhook],
-      payment_notification_urls: [webhook],
+      ...(origin.startsWith('https://') && {notification_urls: [webhook], payment_notification_urls: [webhook]}),
     }),
   });
   const pay = (checkout.links as Row[] | undefined)?.find(l => String(l.rel).toUpperCase() === 'PAY');
@@ -149,6 +164,81 @@ export async function createPayment(user: User, packageId: string, origin: strin
   }
   store().prepare('UPDATE payments SET checkout_id=? WHERE id=?').run(String(checkout.id), id);
   return String(pay.href);
+}
+
+// ---------- Pix na tela do site (API de Pedidos do PagBank) ----------
+// Docs: https://developer.pagbank.com.br/reference/criar-pedido-com-qr-code-pix-v2
+export const PIX_MINUTES = 30;
+export type PixView = {id: string; packageId: string; text: string; image: string; expiresAt: number; amount: number; credits: number; status: string; simulation: boolean};
+
+async function pixView(p: Row): Promise<PixView> {
+  const text = String(p.pix_text || '');
+  // O QR Code é desenhado aqui a partir do "copia e cola": não depende de imagem externa do PagBank.
+  const image = await QRCode.toDataURL(text, {errorCorrectionLevel: 'M', margin: 1, width: 320, color: {dark: '#211037', light: '#ffffff'}});
+  return {id: String(p.id), packageId: String(p.package_id), text, image, expiresAt: Number(p.pix_expires), amount: Number(p.amount), credits: Number(p.amount) + Number(p.bonus), status: String(p.status), simulation: simulationEnabled()};
+}
+
+/** CPF do cliente (obrigatório no pedido Pix do PagBank), lido do cadastro no Supabase. */
+async function customerCpf(userId: string) {
+  const {data} = await adminClient().from('profiles').select('cpf_encrypted').eq('id', userId).maybeSingle();
+  const cpf = data?.cpf_encrypted ? decrypt(String(data.cpf_encrypted)) : null;
+  if (!cpf || !/^\d{11}$/.test(cpf)) throw new BillingError('Não encontramos o CPF do seu cadastro, que o Pix exige. Fale com a equipe.', 409, 'no_cpf');
+  return cpf;
+}
+
+/** Procura um campo em vários formatos possíveis da resposta (a documentação traz mais de um). */
+function pixTextFrom(order: Row): string {
+  for (const c of (order.charges as Row[] | undefined) || []) { const t = (c.qr_code as Row | undefined)?.text; if (t) return String(t); }
+  for (const q of (order.qr_codes as Row[] | undefined) || []) if (q.text) return String(q.text);
+  const q = order.qr_code as Row | Row[] | undefined;
+  if (Array.isArray(q)) { for (const x of q) if (x.text) return String(x.text); } else if (q?.text) return String(q.text);
+  return '';
+}
+
+/** Cria um pedido Pix no PagBank e devolve o QR Code e o "copia e cola" para mostrar no site. */
+export async function createPixPayment(user: User, packageId: string, origin: string): Promise<PixView> {
+  const pkg = creditPackages.find(p => p.id === packageId);
+  if (!pkg) throw new BillingError('Pacote de créditos inválido.');
+  // Reaproveita um Pix do mesmo pacote ainda válido (evita vários QR Codes abertos para a mesma compra).
+  const open = store().prepare("SELECT * FROM payments WHERE user_id=? AND package_id=? AND method='pix' AND status='pending' AND pix_expires>? ORDER BY created_at DESC LIMIT 1")
+    .get(user.id, pkg.id, Date.now() + 3 * 60000) as Row | undefined;
+  if (open?.pix_text) return pixView(open);
+
+  const id = randomUUID(), now = Date.now(), expires = now + PIX_MINUTES * 60000;
+  let orderId: string | null = null, text: string;
+  if (simulationEnabled()) {
+    text = `00020126SIMULACAO-CHAMA-O-PAI-${id}`;
+  } else {
+    const cpf = await customerCpf(user.id);
+    const order = await pagbank('/orders', {
+      method: 'POST',
+      headers: {'x-idempotency-key': id},
+      body: JSON.stringify({
+        reference_id: id,
+        customer: {name: user.name, email: user.email, tax_id: cpf},
+        items: [{reference_id: pkg.id, name: `Créditos Chama o Pai ${cents(pkg.amount)}`, quantity: 1, unit_amount: pkg.amount}],
+        charges: [{reference_id: id, description: `Créditos Chama o Pai ${cents(pkg.amount)}`, amount: {value: pkg.amount, currency: 'BRL'},
+          payment_method: {type: 'PIX', pix: {expiration_date: new Date(expires).toISOString().replace(/\.\d{3}Z$/, 'Z')}}}],
+        // O PagBank só aceita aviso em endereço HTTPS (no teste local o saldo é conferido pela própria tela).
+        ...(origin.startsWith('https://') && {notification_urls: [`${origin}/api/webhooks/pagbank/`]}),
+      }),
+    });
+    orderId = String(order.id || '');
+    text = pixTextFrom(order);
+    if (!orderId.startsWith('ORDE_') || !text) {
+      console.error('PagBank: pedido Pix sem código', JSON.stringify(order).slice(0, 800));
+      throw new BillingError('Não foi possível gerar o Pix agora. Tente novamente ou pague com cartão.', 502);
+    }
+  }
+  store().prepare('INSERT INTO payments(id,user_id,package_id,amount,bonus,status,gateway_order_id,checkout_id,created_at,updated_at,method,pix_text,pix_expires) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)')
+    .run(id, user.id, pkg.id, pkg.amount, pkg.bonus, 'pending', orderId, null, now, now, 'pix', text, expires);
+  return pixView(store().prepare('SELECT * FROM payments WHERE id=?').get(id) as Row);
+}
+
+/** Pix ainda aberto do usuário (para voltar ao QR Code depois de recarregar a página). */
+export async function openPix(userId: string): Promise<PixView | null> {
+  const p = store().prepare("SELECT * FROM payments WHERE user_id=? AND method='pix' AND status IN ('pending','in_process') AND pix_expires>? ORDER BY created_at DESC LIMIT 1").get(userId, Date.now()) as Row | undefined;
+  return p?.pix_text ? pixView(p) : null;
 }
 
 /** Aplica um status (já traduzido para o nosso vocabulário) ao pedido de créditos. */
@@ -234,7 +324,8 @@ export async function syncPayment(paymentId: string, onlyForUser?: string) {
   const p = store().prepare('SELECT * FROM payments WHERE id=?').get(paymentId) as Row | undefined;
   if (!p || (onlyForUser && p.user_id !== onlyForUser)) throw new BillingError('Pagamento não encontrado.', 404);
   if (['approved', 'refunded', 'charged_back', 'divergent'].includes(String(p.status))) return String(p.status);
-  if (p.gateway_order_id) return syncOrder(String(p.gateway_order_id));
+  if (p.method === 'pix' && simulationEnabled()) return expireIfLate(p, String(p.status));
+  if (p.gateway_order_id) return expireIfLate(p, await syncOrder(String(p.gateway_order_id)));
   if (!p.checkout_id) return String(p.status);
   store().prepare('UPDATE payments SET updated_at=? WHERE id=?').run(Date.now(), paymentId);
   const ck = await pagbank(`/checkouts/${p.checkout_id}`);
@@ -248,10 +339,16 @@ export async function syncPayment(paymentId: string, onlyForUser?: string) {
   return last;
 }
 
+/** Pix não pago depois do vencimento (com 2 minutos de folga): marca como expirado. */
+function expireIfLate(p: Row, status: string) {
+  if (p.method === 'pix' && (status === 'pending' || status === 'cancelled') && Number(p.pix_expires) + 120000 < Date.now()) return applyStatus(String(p.id), 'expired', null);
+  return status;
+}
+
 /** Atualiza pagamentos pendentes recentes do usuário (útil quando o webhook ainda não chegou). */
 export async function refreshPending(userId: string) {
   if (simulationEnabled() || !process.env.PAGBANK_TOKEN) return;
-  const rows = store().prepare("SELECT id FROM payments WHERE user_id=? AND status IN ('pending','in_process') AND checkout_id IS NOT NULL AND created_at>? AND updated_at<? ORDER BY created_at DESC LIMIT 3")
+  const rows = store().prepare("SELECT id FROM payments WHERE user_id=? AND status IN ('pending','in_process') AND (checkout_id IS NOT NULL OR gateway_order_id IS NOT NULL) AND created_at>? AND updated_at<? ORDER BY created_at DESC LIMIT 3")
     .all(userId, Date.now() - 6 * 3600000, Date.now() - 12000) as Row[];
   for (const r of rows) await syncPayment(String(r.id)).catch(e => console.error('Sincronização PagBank', e));
 }
@@ -263,15 +360,40 @@ export function simulateApproval(paymentId: string, userId: string) {
   return applyStatus(paymentId, 'approved', null);
 }
 
-/** Valida o cabeçalho x-authenticity-token: SHA-256 de `${token}-${corpo bruto}`. */
-export function verifyWebhook(headers: Headers, rawBody: string) {
+// Chave pública do PagBank para conferir avisos assinados (guardada por 1 hora).
+let webhookKey: {key: KeyObject; at: number} | null = null;
+async function pagbankWebhookKey(fresh = false) {
+  if (!fresh && webhookKey && Date.now() - webhookKey.at < 3600000) return webhookKey.key;
+  const r = await pagbank('/public-keys/webhook');
+  const key = createPublicKey({key: Buffer.from(String(r.public_key || ''), 'base64'), format: 'der', type: 'spki'});
+  webhookKey = {key, at: Date.now()};
+  return key;
+}
+
+/**
+ * Confere se o aviso veio mesmo do PagBank. Aceita os dois formatos da documentação:
+ * - novo: x-payload-signature (assinatura ECDSA SHA-256 do corpo bruto, conferida com a chave pública do PagBank);
+ * - antigo: x-authenticity-token = SHA-256 de `${token}-${corpo bruto}`.
+ * Mesmo aprovado, o aviso só dispara uma nova consulta do pedido na API: o conteúdo nunca é usado para creditar.
+ */
+export async function verifyWebhook(headers: Headers, rawBody: string) {
   const token = process.env.PAGBANK_WEBHOOK_TOKEN || process.env.PAGBANK_TOKEN;
-  const given = (headers.get('x-authenticity-token') || '').trim().toLowerCase();
   if (!token) return false;
-  if (!given) return process.env.NODE_ENV !== 'production';
-  const expected = createHash('sha256').update(`${token}-${rawBody}`).digest();
-  const got = Buffer.from(given, 'hex');
-  return got.length === expected.length && timingSafeEqual(got, expected);
+  const given = (headers.get('x-authenticity-token') || '').trim().toLowerCase();
+  if (given) {
+    const expected = createHash('sha256').update(`${token}-${rawBody}`).digest();
+    const got = Buffer.from(given, 'hex');
+    if (got.length === expected.length && timingSafeEqual(got, expected)) return true;
+  }
+  const signatures = (headers.get('x-payload-signature') || '').replace(/^\[|\]$/g, '').split(',').map(x => x.trim()).filter(Boolean);
+  if (signatures.length) {
+    const check = (key: KeyObject) => signatures.some(sig => { try { return verifySignature('sha256', Buffer.from(rawBody), key, Buffer.from(sig, 'base64')); } catch { return false; } });
+    try {
+      if (check(await pagbankWebhookKey())) return true;
+      return check(await pagbankWebhookKey(true)); // a chave pode ter sido trocada pelo PagBank
+    } catch (e) { console.error('PagBank: não foi possível obter a chave pública do webhook', e); return false; }
+  }
+  return !given && process.env.NODE_ENV !== 'production';
 }
 
 // ---------- Astral 15: perguntas pagas com saldo ----------
