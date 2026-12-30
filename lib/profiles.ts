@@ -1,33 +1,16 @@
-// Perfis públicos dos consultores (somente no servidor).
+// Perfis públicos dos consultores (somente no servidor). Tabela app.consultant_profiles no Postgres do Supabase.
 //
 // Cada conta de consultor tem no máximo um perfil. Ciclo:
 //   draft (rascunho) → pending (enviado para a equipe) → approved (aparece no site)
 //   A equipe também pode marcar rejected (precisa de ajustes, com observação) ou hidden (tirar do ar).
 // Perfil aprovado que é editado continua no ar: as mudanças aparecem na hora.
 // Contas ligadas pela variável CONSULTANT_ACCOUNTS (ex.: Pai Vinny) usam o slug fixo e são aprovadas ao enviar.
-import {db} from './auth-server';
+import {db, transaction, type Db, type Row} from './db';
 import {BillingError} from './errors';
 import {consultants as fixed, type Consultant} from './consultants';
 import {roleOptions, specialtyOptions, PROFILE_LIMITS as L, type ProfileStatus} from './profile-options';
 
-type Row = Record<string, unknown>;
 type User = {id: string; name: string; email: string; role: string};
-
-let ready = false;
-function table() {
-  const d = db();
-  if (!ready) {
-    d.exec(`CREATE TABLE IF NOT EXISTS consultant_profiles(
-      user_id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL, title TEXT NOT NULL DEFAULT '',
-      roles TEXT NOT NULL DEFAULT '[]', specialties TEXT NOT NULL DEFAULT '[]', bio TEXT NOT NULL DEFAULT '',
-      about TEXT NOT NULL DEFAULT '', languages TEXT NOT NULL DEFAULT '', photo_url TEXT, cover_url TEXT,
-      status TEXT NOT NULL DEFAULT 'draft', review_note TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-      submitted_at INTEGER, approved_at INTEGER);
-      CREATE INDEX IF NOT EXISTS consultant_profiles_status ON consultant_profiles(status, approved_at);`);
-    ready = true;
-  }
-  return d;
-}
 
 const tones = ['violet', 'rose', 'gold'];
 const toneFor = (s: string) => tones[[...s].reduce((a, c) => a + c.charCodeAt(0), 0) % tones.length];
@@ -42,11 +25,12 @@ export function fixedSlugFor(email: string) {
 }
 
 /** Slug público de um consultor logado (só depois de aprovado), ou null. */
-export function slugForUser(user: User) {
+export async function slugForUser(user: User, sql?: Db) {
   if (user.role !== 'consultor') return null;
   const linked = fixedSlugFor(user.email);
   if (linked) return linked;
-  const r = table().prepare(`SELECT slug FROM consultant_profiles WHERE user_id=? AND status='approved'`).get(user.id) as Row | undefined;
+  const q = sql ?? await db();
+  const [r] = await q`select slug from app.consultant_profiles where user_id=${user.id} and status='approved'`;
   return r ? String(r.slug) : null;
 }
 
@@ -69,21 +53,60 @@ function toConsultant(r: Row, base?: Consultant): Consultant {
 }
 
 /** Todos os consultores visíveis no site: os fixos da casa (com as edições aprovadas) e os aprovados pela equipe. */
-export function listConsultants(): Consultant[] {
-  const rows = table().prepare(`SELECT * FROM consultant_profiles WHERE status='approved' ORDER BY approved_at`).all() as Row[];
+// Lista guardada por 15s (aparece em quase todas as páginas). Qualquer mudança de perfil apaga a cópia na hora.
+const cg = globalThis as typeof globalThis & {__chamaConsultants?: {at: number; list: Promise<Consultant[]>}};
+const CACHE_MS = 15_000;
+export const forgetConsultants = () => { cg.__chamaConsultants = undefined; };
+
+export async function listConsultants(sql?: Db): Promise<Consultant[]> {
+  if (sql) return loadConsultants(sql); // dentro de uma transação: sempre do banco
+  const c = cg.__chamaConsultants;
+  if (c && Date.now() - c.at < CACHE_MS) return c.list;
+  const list = loadConsultants();
+  cg.__chamaConsultants = {at: Date.now(), list};
+  list.catch(() => { if (cg.__chamaConsultants?.list === list) forgetConsultants(); });
+  return list;
+}
+
+async function loadConsultants(sql?: Db): Promise<Consultant[]> {
+  let rows: Row[];
+  try {
+    const q = sql ?? await db();
+    rows = await q`select * from app.consultant_profiles where status='approved' order by approved_at`;
+  } catch (e) {
+    if (sql) throw e;
+    // Banco fora do ar: as páginas públicas continuam mostrando os consultores fixos da casa.
+    console.error('[perfis] banco indisponível:', e instanceof Error ? e.message : e);
+    rows = [];
+    queueMicrotask(forgetConsultants); // não guarda a lista sem o banco: tenta de novo na próxima visita
+  }
   const bySlug = new Map(rows.map(r => [String(r.slug), r]));
   const base = fixed.filter(c => !c.demo).map(c => bySlug.has(c.slug) ? toConsultant(bySlug.get(c.slug)!, c) : c);
   return [...base, ...rows.filter(r => !fixed.some(c => c.slug === r.slug)).map(r => toConsultant(r))];
 }
 
-export const findConsultant = (slug: string) => listConsultants().find(c => c.slug === slug);
+export async function findConsultant(slug: string, sql?: Db) {
+  return (await listConsultants(sql)).find(c => c.slug === slug);
+}
 
 /** Nome para históricos (consultas e pedidos antigos), mesmo que o perfil tenha saído do ar. */
-export function consultantName(slug: string) {
+export async function consultantName(slug: string, sql?: Db) {
   const f = fixed.find(c => c.slug === slug);
   if (f) return f.name;
-  const r = table().prepare('SELECT name FROM consultant_profiles WHERE slug=?').get(slug) as Row | undefined;
+  const q = sql ?? await db();
+  const [r] = await q`select name from app.consultant_profiles where slug=${slug}`;
   return r ? String(r.name) : slug;
+}
+
+/** Vários nomes de uma vez (listas de pedidos e consultas). */
+export async function consultantNames(slugs: string[], sql?: Db) {
+  const names = new Map<string, string>();
+  const missing = [...new Set(slugs)].filter(s => { const f = fixed.find(c => c.slug === s); if (f) names.set(s, f.name); return !f; });
+  if (missing.length) {
+    const q = sql ?? await db();
+    for (const r of await q`select slug, name from app.consultant_profiles where slug in ${q(missing)}`) names.set(String(r.slug), String(r.name));
+  }
+  return (slug: string) => names.get(slug) ?? slug;
 }
 
 // ---------- Edição pelo próprio consultor ----------
@@ -94,21 +117,23 @@ export type OwnProfile = {
   photoUrl: string | null; coverUrl: string | null; updatedAt: number | null;
 };
 
-function requireConsultant(user: User) {
+async function requireConsultant(user: User, sql: Db) {
   if (user.role !== 'consultor') throw new BillingError('Área exclusiva de contas de consultor.', 403);
   // Conta da casa recriada com outro e-mail (CONSULTANT_ACCOUNTS atualizado): o perfil fixo passa para a conta nova,
   // com foto, capa e textos já cadastrados.
   const linked = fixedSlugFor(user.email);
   if (linked) {
-    const d = table();
-    const mine = d.prepare('SELECT slug FROM consultant_profiles WHERE user_id=?').get(user.id) as Row | undefined;
-    if (!mine) d.prepare(`UPDATE consultant_profiles SET user_id=?, status=CASE WHEN status='hidden' THEN 'approved' ELSE status END, review_note=NULL WHERE slug=? AND user_id<>?`).run(user.id, linked, user.id);
+    const [mine] = await sql`select slug from app.consultant_profiles where user_id=${user.id}`;
+    if (!mine) await sql`update app.consultant_profiles set user_id=${user.id},
+      status=case when status='hidden' then 'approved' else status end, review_note=null
+      where slug=${linked} and user_id<>${user.id}`;
   }
 }
 
-export function ownProfile(user: User): OwnProfile {
-  requireConsultant(user);
-  const r = table().prepare('SELECT * FROM consultant_profiles WHERE user_id=?').get(user.id) as Row | undefined;
+export async function ownProfile(user: User): Promise<OwnProfile> {
+  const sql = await db();
+  await requireConsultant(user, sql);
+  const [r] = await sql`select * from app.consultant_profiles where user_id=${user.id}`;
   const linked = fixedSlugFor(user.email);
   const base = linked ? fixed.find(c => c.slug === linked) : undefined;
   if (!r) return {
@@ -128,62 +153,69 @@ export function ownProfile(user: User): OwnProfile {
 const clean = (v: unknown, max: number) => String(v ?? '').replace(/\r/g, '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, max);
 const slugify = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'consultor';
 
-function uniqueSlug(name: string) {
+async function uniqueSlug(name: string, sql: Db) {
   const base = slugify(name);
-  const taken = (s: string) => fixed.some(c => c.slug === s) || Boolean(table().prepare('SELECT 1 FROM consultant_profiles WHERE slug=?').get(s));
-  if (!taken(base)) return base;
-  for (let n = 2; ; n++) if (!taken(`${base}-${n}`)) return `${base}-${n}`;
+  const taken = async (s: string) => fixed.some(c => c.slug === s) || (await sql`select 1 from app.consultant_profiles where slug=${s}`).length > 0;
+  if (!await taken(base)) return base;
+  for (let n = 2; ; n++) if (!await taken(`${base}-${n}`)) return `${base}-${n}`;
 }
 
 /** Salva o perfil. submit=true envia para a equipe (ou publica direto, se for uma conta da casa). */
-export function saveProfile(user: User, input: Record<string, unknown>, submit: boolean) {
-  requireConsultant(user);
+export async function saveProfile(user: User, input: Record<string, unknown>, submit: boolean) {
   const name = clean(input.name, L.name[1]), title = clean(input.title, L.title[1]);
   const bio = clean(input.bio, L.bio[1]), about = clean(input.about, L.about[1]), languages = clean(input.languages, L.languages[1]);
   const roles = [...new Set((Array.isArray(input.roles) ? input.roles : []).map(String))].filter(r => (roleOptions as readonly string[]).includes(r)).slice(0, L.roles);
   const specialties = [...new Set((Array.isArray(input.specialties) ? input.specialties : []).map(String))].filter(s => (specialtyOptions as readonly string[]).includes(s)).slice(0, L.specialties);
-  if (name.length < L.name[0]) throw new BillingError('Informe o nome que vai aparecer no perfil (mínimo 3 letras).');
 
-  const d = table(), now = Date.now(), linked = fixedSlugFor(user.email);
-  const current = d.prepare('SELECT * FROM consultant_profiles WHERE user_id=?').get(user.id) as Row | undefined;
-  if (submit) {
-    const missing = [
-      !roles.length && !title && 'com o que você trabalha',
-      !specialties.length && 'ao menos uma especialidade',
-      bio.length < L.bio[0] && `uma frase de apresentação (mínimo ${L.bio[0]} caracteres)`,
-      about.length < L.about[0] && `a biografia (mínimo ${L.about[0]} caracteres)`,
-      !current?.photo_url && !linked && 'a foto de perfil',
-    ].filter(Boolean);
-    if (missing.length) throw new BillingError(`Para enviar, falta: ${missing.join(', ')}.`);
-  }
-
-  const prev = current ? String(current.status) as ProfileStatus : 'draft';
-  // Perfil aprovado continua aprovado ao ser editado; oculto pela equipe continua oculto.
-  const status: ProfileStatus = linked ? (submit || prev === 'approved' ? 'approved' : prev)
-    : prev === 'approved' || prev === 'hidden' ? prev : submit ? 'pending' : prev === 'pending' ? 'pending' : 'draft';
-  const fields = [name, title, JSON.stringify(roles), JSON.stringify(specialties), bio, about, languages, status];
-  if (current) {
-    d.prepare(`UPDATE consultant_profiles SET name=?, title=?, roles=?, specialties=?, bio=?, about=?, languages=?, status=?, updated_at=?,
-      submitted_at=CASE WHEN ? THEN ? ELSE submitted_at END, approved_at=CASE WHEN ?='approved' AND approved_at IS NULL THEN ? ELSE approved_at END,
-      review_note=CASE WHEN ? THEN NULL ELSE review_note END WHERE user_id=?`)
-      .run(...fields, now, submit ? 1 : 0, now, status, now, submit ? 1 : 0, user.id);
-  } else {
-    d.prepare(`INSERT INTO consultant_profiles(user_id, slug, name, title, roles, specialties, bio, about, languages, status, created_at, updated_at, submitted_at, approved_at)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-      .run(user.id, linked || uniqueSlug(name), ...fields, now, now, submit ? now : null, status === 'approved' ? now : null);
-  }
+  await transaction(async tx => {
+    await requireConsultant(user, tx);
+    if (name.length < L.name[0]) throw new BillingError('Informe o nome que vai aparecer no perfil (mínimo 3 letras).');
+    const now = Date.now(), linked = fixedSlugFor(user.email);
+    const [current] = await tx`select * from app.consultant_profiles where user_id=${user.id} for update`;
+    if (submit) {
+      const missing = [
+        !roles.length && !title && 'com o que você trabalha',
+        !specialties.length && 'ao menos uma especialidade',
+        bio.length < L.bio[0] && `uma frase de apresentação (mínimo ${L.bio[0]} caracteres)`,
+        about.length < L.about[0] && `a biografia (mínimo ${L.about[0]} caracteres)`,
+        !current?.photo_url && !linked && 'a foto de perfil',
+      ].filter(Boolean);
+      if (missing.length) throw new BillingError(`Para enviar, falta: ${missing.join(', ')}.`);
+    }
+    const prev = current ? String(current.status) as ProfileStatus : 'draft';
+    // Perfil aprovado continua aprovado ao ser editado; oculto pela equipe continua oculto.
+    const status: ProfileStatus = linked ? (submit || prev === 'approved' ? 'approved' : prev)
+      : prev === 'approved' || prev === 'hidden' ? prev : submit ? 'pending' : prev === 'pending' ? 'pending' : 'draft';
+    const rolesJson = JSON.stringify(roles), specialtiesJson = JSON.stringify(specialties);
+    if (current) {
+      await tx`update app.consultant_profiles set name=${name}, title=${title}, roles=${rolesJson}, specialties=${specialtiesJson},
+        bio=${bio}, about=${about}, languages=${languages}, status=${status}, updated_at=${now},
+        submitted_at=${submit ? now : current.submitted_at ?? null},
+        approved_at=${status === 'approved' && !current.approved_at ? now : current.approved_at ?? null},
+        review_note=${submit ? null : current.review_note ?? null}
+        where user_id=${user.id}`;
+    } else {
+      const slug = linked || await uniqueSlug(name, tx);
+      await tx`insert into app.consultant_profiles(user_id, slug, name, title, roles, specialties, bio, about, languages, status, created_at, updated_at, submitted_at, approved_at)
+        values(${user.id}, ${slug}, ${name}, ${title}, ${rolesJson}, ${specialtiesJson}, ${bio}, ${about}, ${languages}, ${status}, ${now}, ${now},
+          ${submit ? now : null}, ${status === 'approved' ? now : null})`;
+    }
+  });
+  forgetConsultants();
   return ownProfile(user);
 }
 
 /** Grava a nova foto ou capa; devolve o endereço da imagem anterior (para apagar do armazenamento). */
-export function setProfileImage(user: User, kind: 'photo' | 'cover', url: string) {
-  requireConsultant(user);
-  const d = table();
-  if (!d.prepare('SELECT 1 FROM consultant_profiles WHERE user_id=?').get(user.id)) saveProfile(user, {...ownProfile(user)}, false);
+export async function setProfileImage(user: User, kind: 'photo' | 'cover', url: string) {
+  const sql = await db();
+  await requireConsultant(user, sql);
+  if (!(await sql`select 1 from app.consultant_profiles where user_id=${user.id}`).length) await saveProfile(user, {...await ownProfile(user)}, false);
   const col = kind === 'photo' ? 'photo_url' : 'cover_url';
-  const old = d.prepare(`SELECT ${col} AS u FROM consultant_profiles WHERE user_id=?`).get(user.id) as Row;
-  d.prepare(`UPDATE consultant_profiles SET ${col}=?, updated_at=? WHERE user_id=?`).run(url, Date.now(), user.id);
-  return old?.u ? String(old.u) : null;
+  return transaction(async tx => {
+    const [old] = await tx`select ${tx(col)} as u from app.consultant_profiles where user_id=${user.id} for update`;
+    await tx`update app.consultant_profiles set ${tx(col)}=${url}, updated_at=${Date.now()} where user_id=${user.id}`;
+    return old?.u ? String(old.u) : null;
+  }).finally(forgetConsultants);
 }
 
 // ---------- Aprovação pela equipe ----------
@@ -194,9 +226,11 @@ export function isAdmin(user: User | null) {
   return (process.env.ADMIN_EMAILS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean).includes(user.email.toLowerCase());
 }
 
-export function adminProfiles() {
-  const rows = table().prepare(`SELECT p.*, u.email FROM consultant_profiles p LEFT JOIN users u ON u.id=p.user_id
-    ORDER BY CASE p.status WHEN 'pending' THEN 0 WHEN 'rejected' THEN 1 WHEN 'draft' THEN 2 ELSE 3 END, p.updated_at DESC`).all() as Row[];
+export async function adminProfiles() {
+  const sql = await db();
+  // O e-mail vem direto do cadastro do Supabase (auth.users), que fica no mesmo banco.
+  const rows = await sql`select p.*, u.email from app.consultant_profiles p left join auth.users u on u.id::text = p.user_id
+    order by case p.status when 'pending' then 0 when 'rejected' then 1 when 'draft' then 2 else 3 end, p.updated_at desc`;
   return rows.map(r => ({
     userId: String(r.user_id), slug: String(r.slug), email: r.email ? String(r.email) : null, status: String(r.status) as ProfileStatus,
     reviewNote: r.review_note ? String(r.review_note) : null, updatedAt: Number(r.updated_at), submittedAt: Number(r.submitted_at) || null,
@@ -204,29 +238,24 @@ export function adminProfiles() {
   }));
 }
 
-export function adminSetStatus(userId: string, action: string, note: string) {
-  const d = table(), now = Date.now();
-  const r = d.prepare('SELECT status FROM consultant_profiles WHERE user_id=?').get(userId) as Row | undefined;
-  if (!r) throw new BillingError('Perfil não encontrado.', 404);
+export async function adminSetStatus(userId: string, action: string, note: string) {
   const next = ({approve: 'approved', reject: 'rejected', hide: 'hidden'} as Record<string, ProfileStatus>)[action];
   if (!next) throw new BillingError('Ação inválida.');
   if (next === 'rejected' && !note.trim()) throw new BillingError('Escreva o que o consultor precisa ajustar.');
-  d.prepare(`UPDATE consultant_profiles SET status=?, review_note=?, approved_at=CASE WHEN ?='approved' THEN COALESCE(approved_at, ?) ELSE approved_at END WHERE user_id=?`)
-    .run(next, note.trim().slice(0, 500) || null, next, now, userId);
+  const sql = await db(), now = Date.now();
+  const r = await sql`update app.consultant_profiles set status=${next}, review_note=${note.trim().slice(0, 500) || null},
+    approved_at=case when ${next === 'approved'} then coalesce(approved_at, ${now}) else approved_at end
+    where user_id=${userId}`;
+  forgetConsultants();
+  if (!r.count) throw new BillingError('Perfil não encontrado.', 404);
 }
 
 /** Tira do ar perfis cuja conta foi apagada no Supabase (roda de hora em hora e quando a equipe abre a aprovação). */
 export async function hideDeletedAccounts() {
-  const {adminClient, supabaseConfigured} = await import('./supabase');
-  if (!supabaseConfigured()) return 0;
-  const rows = table().prepare(`SELECT user_id FROM consultant_profiles WHERE status IN ('approved','pending','draft','rejected')`).all() as Row[];
-  let hidden = 0;
-  for (const r of rows) {
-    const {data, error} = await adminClient().auth.admin.getUserById(String(r.user_id));
-    if (!data?.user && error && /not.?found|404/i.test(`${error.status} ${error.message} ${(error as {code?: string}).code}`)) {
-      table().prepare(`UPDATE consultant_profiles SET status='hidden', review_note='Conta apagada' WHERE user_id=?`).run(String(r.user_id));
-      hidden++;
-    }
-  }
-  return hidden;
+  const sql = await db();
+  // Mesmo banco do Supabase: basta conferir quem não existe mais em auth.users.
+  const r = await sql`update app.consultant_profiles p set status='hidden', review_note='Conta apagada'
+    where p.status in ('approved','pending','draft','rejected') and not exists (select 1 from auth.users u where u.id::text = p.user_id)`;
+  if (r.count) forgetConsultants();
+  return r.count;
 }

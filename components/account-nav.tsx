@@ -38,7 +38,9 @@ export async function logout(){
 }
 
 // ---------- Saldo da carteira (compartilhado entre o menu, a barra e a página da conta) ----------
-export type WalletSummary={balance:number;pending:number}|null;
+export type WalletSummary={balance:number;pending:number;unlimited?:boolean}|null;
+/** Saldo para mostrar: a conta da equipe tem créditos ilimitados. */
+export const balanceText=(s:NonNullable<WalletSummary>)=>s.unlimited?'Ilimitado':cents(s.balance);
 let summary:WalletSummary=null,loadedAt=0,loading:Promise<void>|null=null,failed=false;
 const listeners=new Set<()=>void>();
 const emit=()=>listeners.forEach(f=>f());
@@ -58,7 +60,7 @@ export function useWalletSummary(enabled:boolean){
 }
 
 function BalanceChip({summary}:{summary:WalletSummary}){
-  return <span className="acct-balance" aria-label={summary?`Saldo ${cents(summary.balance)}`:'Carregando saldo'}>{summary?cents(summary.balance):<LoaderCircle className="auth-spin" size={13} aria-hidden="true"/>}</span>;
+  return <span className="acct-balance" aria-label={summary?`Saldo ${balanceText(summary)}`:'Carregando saldo'}>{summary?balanceText(summary):<LoaderCircle className="auth-spin" size={13} aria-hidden="true"/>}</span>;
 }
 
 /** Botão "Minha conta" do cabeçalho: abre um menu com saldo, atalhos e "Sair da conta". */
@@ -88,7 +90,7 @@ export function AccountMenu(){
       <div className="acct-who"><strong>{user.name}</strong><span>{user.email}</span></div>
       {client&&<Link href="/carteira/" className="acct-wallet" onClick={()=>setOpen(false)}>
         <span><Wallet size={18} aria-hidden="true"/>Saldo da carteira</span>
-        <strong>{summary?cents(summary.balance):'…'}</strong>
+        <strong>{summary?balanceText(summary):'…'}</strong>
         {summary&&summary.pending>0&&<small>{summary.pending===1?'1 pagamento aguardando confirmação':`${summary.pending} pagamentos aguardando confirmação`}</small>}
       </Link>}
       <ul>{links.map(({href,label,icon:Icon})=><li key={href}><Link href={href} aria-current={isCurrent(path,href)?'page':undefined} onClick={()=>setOpen(false)}><Icon size={18} aria-hidden="true"/>{label}</Link></li>)}</ul>

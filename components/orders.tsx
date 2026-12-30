@@ -14,29 +14,30 @@ const when = (t: number) => new Intl.DateTimeFormat('pt-BR', {day: '2-digit', mo
 /** Etapa final do Astral 15: paga o pacote com o saldo da carteira. */
 export function QuestionCheckout({consultant, count, topic}: {consultant: string; count: number; topic: string}) {
   const {user, ready} = useAuth();
-  const [balance, setBalance] = useState<number | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const [balance, setBalance] = useState<number | null>(null), [unlimited, setUnlimited] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('');
   const price = questionPackages.find(p => p.count === count)?.price ?? 0;
-  useEffect(() => { if (user?.role === 'cliente') api<{balance: number}>('/api/wallet/').then(d => setBalance(d.balance)).catch(() => setBalance(0)); }, [user]);
+  useEffect(() => { if (user?.role === 'cliente') api<{balance: number; unlimited?: boolean}>('/api/wallet/?resumo=1').then(d => { setBalance(d.balance); setUnlimited(Boolean(d.unlimited)); }).catch(() => setBalance(0)); }, [user]);
 
   async function pay() {
     setBusy(true); setError('');
     try { const {id} = await api<{id: string}>('/api/orders/', {consultant, count, topic}); location.assign(`/atendimentos/${id}/`); }
-    catch (e) { setError((e as Error).message); setBusy(false); api<{balance: number}>('/api/wallet/').then(d => setBalance(d.balance)).catch(() => {}); }
+    catch (e) { setError((e as Error).message); setBusy(false); api<{balance: number}>('/api/wallet/?resumo=1').then(d => setBalance(d.balance)).catch(() => {}); }
   }
   function topUp() { sessionStorage.setItem(NEXT_KEY, location.pathname); location.assign('/carteira/'); }
 
   if (!ready) return null;
   if (!user) return <div className="checkout-box"><p>Entre na sua conta para pagar com seus créditos.</p><button className="button primary full" onClick={() => location.assign(loginUrl())}>Entrar para continuar <ArrowRight size={17}/></button></div>;
   if (user.role !== 'cliente') return <div className="editorial-note">Você entrou como consultor. Para contratar, use uma conta de cliente.</div>;
-  const enough = balance !== null && balance >= price;
+  const enough = unlimited || (balance !== null && balance >= price);
   return <div className="checkout-box">
-    <div className="checkout-line"><span><Wallet size={18} aria-hidden="true"/>Seu saldo</span><strong>{balance === null ? '…' : cents(balance)}</strong></div>
+    <div className="checkout-line"><span><Wallet size={18} aria-hidden="true"/>Seu saldo</span><strong>{unlimited ? 'Ilimitado' : balance === null ? '…' : cents(balance)}</strong></div>
     <div className="checkout-line"><span>Valor do pacote</span><strong>{cents(price)}</strong></div>
-    {balance !== null && <div className="checkout-line total"><span>Saldo após a compra</span><strong className={enough ? '' : 'neg'}>{cents(balance - price)}</strong></div>}
+    {unlimited && <div className="checkout-line total"><span>Conta da equipe</span><strong>Sem cobrança</strong></div>}
+    {balance !== null && !unlimited && <div className="checkout-line total"><span>Saldo após a compra</span><strong className={enough ? '' : 'neg'}>{cents(balance - price)}</strong></div>}
     {error && <p className="auth-error" role="alert">{error}</p>}
     {balance !== null && !enough
       ? <button className="button gold full" onClick={topUp}><Wallet size={18}/>Adicionar créditos ({cents(price - balance)} faltando)</button>
-      : <button className="button primary full" onClick={pay} disabled={busy || balance === null}>{busy ? <><LoaderCircle className="auth-spin" size={18}/>Confirmando…</> : <><Sparkles size={18}/>Pagar {cents(price)} com saldo</>}</button>}
+      : <button className="button primary full" onClick={pay} disabled={busy || balance === null}>{busy ? <><LoaderCircle className="auth-spin" size={18}/>Confirmando…</> : <><Sparkles size={18}/>{unlimited ? 'Confirmar (cortesia da equipe)' : `Pagar ${cents(price)} com saldo`}</>}</button>}
     <p className="caption">Depois do pagamento você escreve suas perguntas no chat. Cada uma tem resposta em até {ANSWER_DEADLINE_HOURS} horas; se o prazo passar, o valor volta automaticamente para o seu saldo.</p>
   </div>;
 }

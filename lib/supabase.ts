@@ -25,7 +25,10 @@ export async function authClient(): Promise<SupabaseClient> {
       getAll: () => store.getAll(),
       setAll: list => {
         // Em rotas de API é sempre possível gravar; o try evita erro se for chamado durante a renderização.
-        try { for (const {name, value, options} of list) store.set(name, value, options); } catch {}
+        // httpOnly: o cookie da sessão não pode ser lido por scripts da página (o navegador não usa o Supabase direto).
+        // secure: só trafega por HTTPS quando o site está publicado em https.
+        const secure = (process.env.APP_ORIGIN || '').startsWith('https://');
+        try { for (const {name, value, options} of list) store.set(name, value, {...options, httpOnly: true, secure, sameSite: 'lax', path: '/'}); } catch {}
       },
     },
   });

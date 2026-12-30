@@ -11,7 +11,7 @@ type Message = {id: string; author: 'cliente' | 'consultor'; body: string; creat
 type Session = {
   id: string; side: 'cliente' | 'consultor'; status: 'requested' | 'accepted' | 'active' | 'ended' | 'declined' | 'cancelled' | 'expired';
   mode: LiveMode; topic: string; rate: number; consultant: string; clientName?: string; createdAt: number; startedAt: number | null;
-  endedAt: number | null; endReason: string | null; billedMinutes: number; total: number; balance?: number; minutesLeft?: number;
+  endedAt: number | null; endReason: string | null; billedMinutes: number; total: number; balance?: number; minutesLeft?: number; unlimited?: boolean;
   lowBalance: boolean; requestTimeout: number; serverNow: number; livekit: boolean; messages: Message[];
 };
 type Directory = {consultants: {slug: string; name: string; rate: number; state: 'online' | 'busy' | 'offline'}[]; open: string | null};
@@ -30,8 +30,11 @@ export function useLiveDirectory() {
   useEffect(() => {
     let alive = true;
     const load = () => api<Directory>('/api/live/').then(d => alive && setDir(d)).catch(() => {});
-    load(); const t = setInterval(load, 15000);
-    return () => { alive = false; clearInterval(t); };
+    // Só atualiza com a aba à vista; ao voltar para a aba, atualiza na hora.
+    const visible = () => { if (document.visibilityState === 'visible') load(); };
+    load(); const t = setInterval(visible, 15000);
+    document.addEventListener('visibilitychange', visible);
+    return () => { alive = false; clearInterval(t); document.removeEventListener('visibilitychange', visible); };
   }, []);
   return dir;
 }
@@ -40,8 +43,8 @@ export function useLiveDirectory() {
 export function LiveCheckout({consultant, mode, topic, whatsappHref}: {consultant: string; mode: LiveMode; topic: string; whatsappHref?: string}) {
   const {user, ready} = useAuth();
   const dir = useLiveDirectory();
-  const [balance, setBalance] = useState<number | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState('');
-  useEffect(() => { if (user?.role === 'cliente') api<{balance: number}>('/api/wallet/').then(d => setBalance(d.balance)).catch(() => setBalance(0)); }, [user]);
+  const [balance, setBalance] = useState<number | null>(null), [unlimited, setUnlimited] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('');
+  useEffect(() => { if (user?.role === 'cliente') api<{balance: number; unlimited?: boolean}>('/api/wallet/?resumo=1').then(d => { setBalance(d.balance); setUnlimited(Boolean(d.unlimited)); }).catch(() => setBalance(0)); }, [user]);
   const info = dir?.consultants.find(c => c.slug === consultant);
 
   async function start() {
@@ -61,12 +64,14 @@ export function LiveCheckout({consultant, mode, topic, whatsappHref}: {consultan
   if (user.role !== 'cliente') return <div className="editorial-note">Você entrou como consultor. Para contratar, use uma conta de cliente.</div>;
   if (dir.open) return <div className="checkout-box"><p>Você já tem uma consulta em andamento.</p><Link className="button primary full" href={`/sala/${dir.open}/`}>Voltar para a sala <ArrowRight size={17}/></Link></div>;
 
-  const need = info.rate * LIVE_MIN_START_MINUTES, enough = balance !== null && balance >= need;
+  const need = info.rate * LIVE_MIN_START_MINUTES, enough = unlimited || (balance !== null && balance >= need);
   return <div className="checkout-box">
     <div className="checkout-line"><span>{info.name}</span><StatusDot state={info.state}/></div>
     <div className="checkout-line"><span>Valor por minuto</span><strong>{cents(info.rate)}</strong></div>
-    <div className="checkout-line"><span><Wallet size={18} aria-hidden="true"/>Seu saldo</span><strong>{balance === null ? '…' : cents(balance)}</strong></div>
-    {balance !== null && <div className="checkout-line total"><span>Tempo disponível</span><strong>{Math.floor(balance / info.rate)} min</strong></div>}
+    <div className="checkout-line"><span><Wallet size={18} aria-hidden="true"/>Seu saldo</span><strong>{unlimited ? 'Ilimitado' : balance === null ? '…' : cents(balance)}</strong></div>
+    {unlimited
+      ? <div className="checkout-line total"><span>Conta da equipe</span><strong>Sem cobrança</strong></div>
+      : balance !== null && <div className="checkout-line total"><span>Tempo disponível</span><strong>{Math.floor(balance / info.rate)} min</strong></div>}
     {error && <p className="auth-error" role="alert">{error}</p>}
     {info.state !== 'online'
       ? <><p className="live-note">{info.state === 'busy' ? `${info.name} está em atendimento. A disponibilidade atualiza sozinha aqui.` : `${info.name} está offline agora. Você pode combinar um horário pelo WhatsApp.`}</p>
@@ -206,7 +211,7 @@ export function LiveRoom({id}: {id: string}) {
       <span className="live-ended-icon" aria-hidden="true"><ModeIcon size={26}/></span>
       <h1>{s.status === 'ended' ? <>Consulta <em>encerrada</em></> : s.status === 'declined' ? <>Não foi possível <em>atender agora</em></> : s.status === 'expired' ? <>Chamada <em>não atendida</em></> : <>Chamada <em>cancelada</em></>}</h1>
       <p>{s.endReason}{s.status !== 'ended' && s.side === 'cliente' ? '. Nada foi cobrado.' : '.'}</p>
-      {s.status === 'ended' && <dl className="live-summary"><div><dt>Duração cobrada</dt><dd>{minutes} min</dd></div><div><dt>Valor por minuto</dt><dd>{cents(s.rate)}</dd></div><div><dt>{s.side === 'cliente' ? 'Total' : 'Total da consulta'}</dt><dd>{cents(s.total)}</dd></div>{s.balance !== undefined && <div><dt>Seu saldo</dt><dd>{cents(s.balance)}</dd></div>}</dl>}
+      {s.status === 'ended' && <dl className="live-summary"><div><dt>Duração cobrada</dt><dd>{minutes} min</dd></div><div><dt>Valor por minuto</dt><dd>{cents(s.rate)}</dd></div><div><dt>{s.side === 'cliente' ? 'Total' : 'Total da consulta'}</dt><dd>{s.unlimited ? 'Cortesia da equipe' : cents(s.total)}</dd></div>{s.balance !== undefined && <div><dt>Seu saldo</dt><dd>{cents(s.balance)}</dd></div>}</dl>}
       <div className="button-row">{s.side === 'cliente' ? <><Link className="button primary" href="/consultas/">Nova consulta</Link><Link className="button soft" href="/carteira/">Ver extrato</Link></> : <Link className="button primary" href="/painel/">Voltar ao painel</Link>}</div>
     </div>;
   }
@@ -219,7 +224,7 @@ export function LiveRoom({id}: {id: string}) {
       <span className="order-avatar" aria-hidden="true">{initials}</span>
       <div><strong>{other}</strong><small>{s.topic} · {liveModes.find(m => m.id === s.mode)?.label}</small></div>
       <div className="live-meter" aria-live="off">
-        {s.status === 'active' ? <><span className="live-rec" aria-hidden="true"/><strong>{mmss(elapsed)}</strong><small>{s.billedMinutes} min · {cents(s.total)}</small></> : <><LoaderCircle className="auth-spin" size={16} aria-hidden="true"/><small>Conectando…</small></>}
+        {s.status === 'active' ? <><span className="live-rec" aria-hidden="true"/><strong>{mmss(elapsed)}</strong><small>{s.billedMinutes} min · {s.unlimited ? 'cortesia da equipe' : cents(s.total)}</small></> : <><LoaderCircle className="auth-spin" size={16} aria-hidden="true"/><small>Conectando…</small></>}
       </div>
     </header>
     {s.side === 'cliente' && s.lowBalance && <p className="wallet-notice wait live-low" role="status"><AlertTriangle size={18} aria-hidden="true"/><span>Seu saldo cobre cerca de {s.minutesLeft} min. <a className="inline-link" href="/carteira/" target="_blank" rel="noopener">Adicionar créditos</a> sem sair da consulta.</span></p>}

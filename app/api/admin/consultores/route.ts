@@ -11,14 +11,14 @@ async function admin(req?: Request) {
 }
 
 export async function GET() {
-  try { await admin(); await hideDeletedAccounts().catch(() => 0); return json({profiles: adminProfiles()}); } catch (e) { return fail(e); }
+  try { await admin(); await hideDeletedAccounts().catch(() => 0); return json({profiles: await adminProfiles()}); } catch (e) { return fail(e); }
 }
 
 export async function POST(req: Request) {
   try {
     await admin(req);
     const b = await readJson(req);
-    adminSetStatus(String(b.userId || ''), String(b.action || ''), String(b.note || ''));
-    return json({profiles: adminProfiles()});
+    await adminSetStatus(String(b.userId || ''), String(b.action || ''), String(b.note || ''));
+    return json({profiles: await adminProfiles()});
   } catch (e) { return fail(e); }
 }

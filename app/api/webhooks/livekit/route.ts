@@ -3,9 +3,11 @@
 // A assinatura é validada com LIVEKIT_API_KEY/LIVEKIT_API_SECRET.
 import {NextResponse} from 'next/server';
 import {handleLivekitWebhook} from '@/lib/live';
+import {readBody} from '@/lib/api';
 export const runtime = 'nodejs'; export const dynamic = 'force-dynamic';
 export async function POST(req: Request) {
-  const raw = await req.text();
+  const raw = await readBody(req, 64000).then(b => b.toString('utf8')).catch(() => null);
+  if (raw === null) return NextResponse.json({error: 'payload grande demais'}, {status: 413});
   try {
     await handleLivekitWebhook(raw, req.headers.get('authorization'));
     return NextResponse.json({ok: true});

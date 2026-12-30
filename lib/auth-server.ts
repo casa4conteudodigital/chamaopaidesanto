@@ -1,14 +1,7 @@
-import {DatabaseSync} from 'node:sqlite';
 import {randomBytes,createHash,createCipheriv,createDecipheriv} from 'node:crypto';
-import {mkdirSync} from 'node:fs';
-import path from 'node:path';
 import {authClient,adminClient,supabaseConfigured} from './supabase';
 
-// Banco local (SQLite) da carteira, pedidos e consultas ao vivo.
-// As CONTAS ficam no Supabase; aqui guardamos só uma cópia do nome/e-mail para as telas internas.
-let database:DatabaseSync;
-export function db(){if(!database){const dir=process.env.AUTH_DATA_DIR||path.join(process.cwd(),'data');mkdirSync(dir,{recursive:true,mode:0o700});database=new DatabaseSync(path.join(dir,'accounts.sqlite'));database.exec(`PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,name TEXT,email TEXT UNIQUE,cpf_hash TEXT UNIQUE,cpf_encrypted TEXT,birth TEXT,gender TEXT,role TEXT,password TEXT,consent TEXT);`);}return database;}
-
+// Contas no Supabase Auth + tabela public.profiles. Carteira, pedidos e consultas ficam no esquema "app" (lib/db.ts).
 export const digest=(s:string)=>createHash('sha256').update(s).digest('hex');
 /** Chave usada para criptografar o CPF e gerar o hash que impede CPF duplicado. */
 export function secret(){const key=process.env.AUTH_SECRET;if(!key||key.length<32)throw new Error('Cadastro indisponível: configure AUTH_SECRET no servidor.');return createHash('sha256').update(key).digest();}
@@ -28,13 +21,8 @@ export async function currentUser():Promise<SessionUser|null>{
   if(!user?.email||!user.email_confirmed_at)return null;
   const {data:p}=await adminClient().from('profiles').select('name,role').eq('id',user.id).maybeSingle();
   if(!p)return null;
-  const u={id:user.id,name:String(p.name),email:user.email,role:String(p.role)};
-  mirror(u);
-  return u;
+  return {id:user.id,name:String(p.name),email:user.email,role:String(p.role)};
 }
-
-// Mantém o nome do cliente disponível para o painel do consultor e os atendimentos (tabelas locais).
-function mirror(u:SessionUser){try{db().prepare('DELETE FROM users WHERE email=? AND id<>?').run(u.email,u.id);db().prepare('INSERT INTO users(id,name,email,role) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,email=excluded.email,role=excluded.role').run(u.id,u.name,u.email,u.role);}catch{}}
 
 // Proteção contra formulários enviados de outros sites: o navegador informa a origem da página que enviou.
 // Aceita o endereço de APP_ORIGIN (sem diferença por barra final ou maiúsculas) e o próprio endereço pelo qual o site foi acessado.
