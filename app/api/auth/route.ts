@@ -3,6 +3,7 @@ import {encrypt,cpfHash,validCpf,ageOf,currentUser,checkOrigin,throttle,secret} 
 import {authClient,adminClient,AuthUnavailable} from '@/lib/supabase';
 import {missingRules,PASSWORD_MAX} from '@/lib/password';
 import {isAdmin} from '@/lib/profiles';
+import {readJson} from '@/lib/api';
 export const runtime='nodejs';export const dynamic='force-dynamic';
 
 const ok=(body:object)=>NextResponse.json(body,{headers:{'Cache-Control':'no-store'}});
@@ -22,8 +23,7 @@ export async function GET(){
 export async function POST(req:Request){
   try{
     checkOrigin(req);
-    if(Number(req.headers.get('content-length'))>16000)throw new Fail('Dados muito extensos.',413);
-    const b=await req.json();
+    const b=await readJson(req).catch(()=>{throw new Fail('Dados muito extensos.',413);});
     const supabase=await authClient();
 
     if(b.action==='logout'){await supabase.auth.signOut({scope:'local'});return ok({ok:true});}
@@ -46,7 +46,10 @@ export async function POST(req:Request){
 
     const email=String(b.email||'').trim().toLowerCase();
     if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||email.length>254)throw new Fail('Confira o e-mail informado.');
-    throttle('email:'+email);throttle('global',300);
+    throttle('email:'+email);
+    // Limite geral só para o que envia e-mail (protege a cota do SMTP). Login e código não têm limite geral:
+    // assim ninguém consegue travar a entrada de todos os clientes enchendo o site de tentativas.
+    if(['forgot','resend','register'].includes(String(b.action)))throttle('mail-global',300);
 
     // Confirmação do código enviado por e-mail.
     if(b.action==='verify'){
@@ -93,7 +96,7 @@ export async function POST(req:Request){
       return ok({pending:true,email});
     }
 
-    const password=String(b.password||''),role=b.role;
+    const password=String(b.password||''),role=String(b.role||'');
     if(!password||password.length>PASSWORD_MAX||!['cliente','consultor'].includes(role))throw new Fail('Confira o e-mail, o tipo de conta e a senha.');
 
     if(b.action==='register'){

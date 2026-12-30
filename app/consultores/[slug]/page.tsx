@@ -17,7 +17,7 @@ type Params = {params: Promise<{slug: string}>};
 export async function generateMetadata({params}: Params): Promise<Metadata> {
   await connection();
   const {slug} = await params;
-  const p = findConsultant(slug);
+  const p = await findConsultant(slug);
   return p ? {title: p.name, description: p.bio, openGraph: p.image?.startsWith('http') ? {images: [p.image]} : undefined} : {title: 'Perfil não encontrado'};
 }
 
@@ -29,9 +29,9 @@ const Img = ({src, alt, className, priority = false}: {src: string; alt: string;
 export default async function Profile({params}: Params) {
   await connection();
   const {slug} = await params;
-  const p = findConsultant(slug);
+  const p = await findConsultant(slug);
   if (!p) notFound();
-  const stats = presenceStats(p.slug, p.since);
+  const stats = await presenceStats(p.slug, p.since);
   // "Sobre Iara", "Sobre Mãe Iara", "Sobre Pai Vinny": títulos religiosos ficam junto do primeiro nome.
   const words = p.name.split(' ');
   const first = p.slug === 'pai-vinny' ? 'Pai Vinny' : /^(m[ãa]e|pai|bab[aá]|iy[aá]|ia|tata|yalorix[aá]|babalorix[aá])$/i.test(words[0]) ? words.slice(0, 2).join(' ') : words[0];

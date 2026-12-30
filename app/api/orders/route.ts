@@ -5,7 +5,7 @@ export const runtime = 'nodejs'; export const dynamic = 'force-dynamic';
 export async function GET() {
   try {
     const user = await requireUser();
-    return json({orders: listOrders(user), consultant: consultantSlugFor(user), role: user.role});
+    return json({orders: await listOrders(user), consultant: await consultantSlugFor(user), role: user.role});
   } catch (e) { return fail(e); }
 }
 export async function POST(req: Request) {
@@ -13,6 +13,6 @@ export async function POST(req: Request) {
     const user = await requireUser(req);
     throttle('order:' + user.id, 20);
     const b = await readJson(req);
-    return json({id: createQuestionOrder(user, String(b.consultant), Number(b.count), String(b.topic))});
+    return json({id: await createQuestionOrder(user, String(b.consultant), Number(b.count), String(b.topic))});
   } catch (e) { return fail(e); }
 }

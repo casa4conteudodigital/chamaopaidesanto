@@ -3,93 +3,66 @@
 // (wallet_entries), e cada lançamento tem uma chave única (kind, ref) que impede crédito em dobro.
 import {randomUUID, createHash, timingSafeEqual, verify as verifySignature, createPublicKey, type KeyObject} from 'node:crypto';
 import QRCode from 'qrcode';
-import {db, decrypt} from './auth-server';
+import {decrypt} from './auth-server';
+import {db, transaction, lock, type Db, type Tx, type Row} from './db';
 import {adminClient} from './supabase';
 import {BillingError} from './errors';
-import {findConsultant, consultantName, slugForUser} from './profiles';
+import {findConsultant, consultantNames, slugForUser, isAdmin} from './profiles';
 import {creditPackages, questionPackages, ANSWER_DEADLINE_HOURS, ORDER_VALID_DAYS, QUESTION_MAX, ANSWER_MAX, cents} from './billing-config';
 
 export type User = {id: string; name: string; email: string; role: string};
-type Row = Record<string, unknown>;
-
-let ready = false;
-export function store() {
-  const d = db();
-  if (!ready) {
-    d.exec(`
-      CREATE TABLE IF NOT EXISTS wallet_entries(
-        id TEXT PRIMARY KEY, user_id TEXT NOT NULL, amount INTEGER NOT NULL, kind TEXT NOT NULL,
-        ref TEXT NOT NULL, description TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE(kind, ref));
-      CREATE INDEX IF NOT EXISTS wallet_user ON wallet_entries(user_id, created_at);
-      CREATE TABLE IF NOT EXISTS payments(
-        id TEXT PRIMARY KEY, user_id TEXT NOT NULL, package_id TEXT NOT NULL, amount INTEGER NOT NULL,
-        bonus INTEGER NOT NULL, status TEXT NOT NULL, gateway_order_id TEXT, checkout_id TEXT,
-        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS question_orders(
-        id TEXT PRIMARY KEY, user_id TEXT NOT NULL, consultant TEXT NOT NULL, topic TEXT NOT NULL,
-        count INTEGER NOT NULL, price INTEGER NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
-        closed_at INTEGER);
-      CREATE INDEX IF NOT EXISTS orders_user ON question_orders(user_id, created_at);
-      CREATE INDEX IF NOT EXISTS orders_consultant ON question_orders(consultant, created_at);
-      CREATE TABLE IF NOT EXISTS questions(
-        id TEXT PRIMARY KEY, order_id TEXT NOT NULL, body TEXT NOT NULL, answer TEXT, status TEXT NOT NULL,
-        asked_at INTEGER NOT NULL, answered_at INTEGER, deadline INTEGER NOT NULL);
-      CREATE INDEX IF NOT EXISTS questions_order ON questions(order_id, asked_at);
-    `);
-    // Migração: bancos criados na versão com Mercado Pago usavam outros nomes de coluna.
-    const cols = (d.prepare('PRAGMA table_info(payments)').all() as Row[]).map(c => String(c.name));
-    if (cols.includes('mp_payment_id')) d.exec('ALTER TABLE payments RENAME COLUMN mp_payment_id TO gateway_order_id');
-    if (cols.includes('preference_id')) d.exec('ALTER TABLE payments RENAME COLUMN preference_id TO checkout_id');
-    // Pix na tela do site: forma de pagamento, código "copia e cola" e validade do QR Code.
-    const now = (d.prepare('PRAGMA table_info(payments)').all() as Row[]).map(c => String(c.name));
-    if (!now.includes('method')) d.exec("ALTER TABLE payments ADD COLUMN method TEXT NOT NULL DEFAULT 'checkout'");
-    if (!now.includes('pix_text')) d.exec('ALTER TABLE payments ADD COLUMN pix_text TEXT');
-    if (!now.includes('pix_expires')) d.exec('ALTER TABLE payments ADD COLUMN pix_expires INTEGER');
-    ready = true;
-  }
-  return d;
-}
 
 export {BillingError} from './errors';
+export {transaction, lock} from './db';
 
-export function transaction<T>(fn: () => T): T {
-  const d = store();
-  d.exec('BEGIN IMMEDIATE');
-  try { const r = fn(); d.exec('COMMIT'); return r; } catch (e) { d.exec('ROLLBACK'); throw e; }
-}
+/**
+ * Conta da equipe (e-mail em ADMIN_EMAILS): créditos ilimitados para consultas ao vivo e Astral 15.
+ * Os atendimentos aparecem no extrato com valor zero ("cortesia da equipe"); comprar créditos continua
+ * funcionando normalmente, para testar o pagamento.
+ */
+export const unlimitedCredits = (user: User | null) => Boolean(user && user.role === 'cliente' && isAdmin(user));
+export const COURTESY = 'cortesia da equipe';
+
+/** Trava a carteira do cliente até o fim da transação (nenhuma outra cobrança ou crédito corre em paralelo). */
+export const lockWallet = (tx: Tx, userId: string) => lock(tx, `wallet:${userId}`);
 
 /** Insere um lançamento; retorna false se (kind, ref) já existia (idempotência). */
-export function entry(userId: string, amount: number, kind: string, ref: string, description: string) {
-  const r = store().prepare('INSERT OR IGNORE INTO wallet_entries VALUES(?,?,?,?,?,?,?)')
-    .run(randomUUID(), userId, amount, kind, ref, description, Date.now());
-  return Number(r.changes) > 0;
+export async function entry(sql: Db, userId: string, amount: number, kind: string, ref: string, description: string) {
+  const r = await sql`insert into app.wallet_entries(id, user_id, amount, kind, ref, description, created_at)
+    values(${randomUUID()}, ${userId}, ${amount}, ${kind}, ${ref}, ${description}, ${Date.now()})
+    on conflict (kind, ref) do nothing`;
+  return r.count > 0;
 }
 
-export function balance(userId: string) {
-  settle();
-  const r = store().prepare('SELECT COALESCE(SUM(amount),0) AS total FROM wallet_entries WHERE user_id=?').get(userId) as Row;
-  return Number(r.total);
+/** Soma dos lançamentos (sem estornar pendências). Dentro de transação, chame lockWallet antes. */
+export async function walletTotal(sql: Db, userId: string) {
+  const [r] = await sql`select coalesce(sum(amount), 0) as t from app.wallet_entries where user_id=${userId}`;
+  return Number(r.t);
 }
 
-export function walletTotal(userId: string) {
-  return Number((store().prepare('SELECT COALESCE(SUM(amount),0) AS t FROM wallet_entries WHERE user_id=?').get(userId) as Row).t);
+export async function balance(userId: string) {
+  await settle();
+  return walletTotal(await db(), userId);
 }
 
 /** Extrato. Os minutos de uma consulta ao vivo (um lançamento por minuto) aparecem agrupados numa linha. */
-export function statement(userId: string, limit = 50) {
-  return store().prepare(`
-    SELECT amount, kind, description, created_at FROM (
-      SELECT amount, kind, description, created_at, rowid AS r FROM wallet_entries WHERE user_id=? AND kind<>'live'
-      UNION ALL
-      SELECT SUM(amount), 'live', MIN(description) || ' · ' || COUNT(*) || ' min', MAX(created_at), MAX(rowid)
-        FROM wallet_entries WHERE user_id=? AND kind='live' GROUP BY substr(ref, 1, instr(ref, ':') - 1)
-    ) ORDER BY created_at DESC, r DESC LIMIT ?`)
-    .all(userId, userId, limit) as {amount: number; kind: string; description: string; created_at: number}[];
+export async function statement(userId: string, limit = 50) {
+  const sql = await db();
+  const rows = await sql`
+    select amount, kind, description, created_at from (
+      select amount, kind, description, created_at from app.wallet_entries where user_id=${userId} and kind<>'live'
+      union all
+      select sum(amount), 'live', min(description) || ' · ' || count(*) || ' min', max(created_at)
+        from app.wallet_entries where user_id=${userId} and kind='live' group by split_part(ref, ':', 1)
+    ) e order by created_at desc, (case when kind='bonus' then 0 else 1 end) limit ${limit}`;
+  return rows.map(r => ({amount: Number(r.amount), kind: String(r.kind), description: String(r.description), created_at: Number(r.created_at)}));
 }
 
-export function pendingPayments(userId: string) {
-  return store().prepare("SELECT id, amount, bonus, status, created_at FROM payments WHERE user_id=? AND status IN ('pending','in_process') AND created_at>? ORDER BY created_at DESC LIMIT 5")
-    .all(userId, Date.now() - 6 * 3600000) as Row[];
+export async function pendingPayments(userId: string) {
+  const sql = await db();
+  return sql`select id, amount, bonus, status, created_at from app.payments
+    where user_id=${userId} and status in ('pending','in_process') and created_at>${Date.now() - 6 * 3600000}
+    order by created_at desc limit 5`;
 }
 
 // ---------- PagBank (Checkout PagBank) ----------
@@ -136,8 +109,9 @@ function logPagbank(method: string, path: string, request: unknown, status: numb
 export async function createPayment(user: User, packageId: string, origin: string) {
   const pkg = creditPackages.find(p => p.id === packageId);
   if (!pkg) throw new BillingError('Pacote de créditos inválido.');
-  const id = randomUUID(), now = Date.now();
-  store().prepare('INSERT INTO payments(id,user_id,package_id,amount,bonus,status,gateway_order_id,checkout_id,created_at,updated_at,method) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(id, user.id, pkg.id, pkg.amount, pkg.bonus, 'pending', null, null, now, now, 'card');
+  const id = randomUUID(), now = Date.now(), sql = await db();
+  await sql`insert into app.payments(id, user_id, package_id, amount, bonus, status, created_at, updated_at, method)
+    values(${id}, ${user.id}, ${pkg.id}, ${pkg.amount}, ${pkg.bonus}, 'pending', ${now}, ${now}, 'card')`;
   if (simulationEnabled()) return `/carteira/?simulacao=${id}`;
   const back = `${origin}/carteira/?pagamento=${id}`;
   const webhook = `${origin}/api/webhooks/pagbank/`;
@@ -162,7 +136,7 @@ export async function createPayment(user: User, packageId: string, origin: strin
     console.error('PagBank: checkout sem link de pagamento', JSON.stringify(checkout).slice(0, 500));
     throw new BillingError('Não foi possível abrir o pagamento. Tente novamente.', 502);
   }
-  store().prepare('UPDATE payments SET checkout_id=? WHERE id=?').run(String(checkout.id), id);
+  await sql`update app.payments set checkout_id=${String(checkout.id)} where id=${id}`;
   return String(pay.href);
 }
 
@@ -200,8 +174,9 @@ export async function createPixPayment(user: User, packageId: string, origin: st
   const pkg = creditPackages.find(p => p.id === packageId);
   if (!pkg) throw new BillingError('Pacote de créditos inválido.');
   // Reaproveita um Pix do mesmo pacote ainda válido (evita vários QR Codes abertos para a mesma compra).
-  const open = store().prepare("SELECT * FROM payments WHERE user_id=? AND package_id=? AND method='pix' AND status='pending' AND pix_expires>? ORDER BY created_at DESC LIMIT 1")
-    .get(user.id, pkg.id, Date.now() + 3 * 60000) as Row | undefined;
+  const sql = await db();
+  const [open] = await sql`select * from app.payments where user_id=${user.id} and package_id=${pkg.id} and method='pix'
+    and status='pending' and pix_expires>${Date.now() + 3 * 60000} order by created_at desc limit 1`;
   if (open?.pix_text) return pixView(open);
 
   const id = randomUUID(), now = Date.now(), expires = now + PIX_MINUTES * 60000;
@@ -230,45 +205,51 @@ export async function createPixPayment(user: User, packageId: string, origin: st
       throw new BillingError('Não foi possível gerar o Pix agora. Tente novamente ou pague com cartão.', 502);
     }
   }
-  store().prepare('INSERT INTO payments(id,user_id,package_id,amount,bonus,status,gateway_order_id,checkout_id,created_at,updated_at,method,pix_text,pix_expires) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)')
-    .run(id, user.id, pkg.id, pkg.amount, pkg.bonus, 'pending', orderId, null, now, now, 'pix', text, expires);
-  return pixView(store().prepare('SELECT * FROM payments WHERE id=?').get(id) as Row);
+  const [row] = await sql`insert into app.payments(id, user_id, package_id, amount, bonus, status, gateway_order_id, created_at, updated_at, method, pix_text, pix_expires)
+    values(${id}, ${user.id}, ${pkg.id}, ${pkg.amount}, ${pkg.bonus}, 'pending', ${orderId}, ${now}, ${now}, 'pix', ${text}, ${expires}) returning *`;
+  return pixView(row);
 }
 
 /** Pix ainda aberto do usuário (para voltar ao QR Code depois de recarregar a página). */
 export async function openPix(userId: string): Promise<PixView | null> {
-  const p = store().prepare("SELECT * FROM payments WHERE user_id=? AND method='pix' AND status IN ('pending','in_process') AND pix_expires>? ORDER BY created_at DESC LIMIT 1").get(userId, Date.now()) as Row | undefined;
+  const sql = await db();
+  const [p] = await sql`select * from app.payments where user_id=${userId} and method='pix' and status in ('pending','in_process')
+    and pix_expires>${Date.now()} order by created_at desc limit 1`;
   return p?.pix_text ? pixView(p) : null;
 }
 
 /** Aplica um status (já traduzido para o nosso vocabulário) ao pedido de créditos. */
-function applyStatus(paymentId: string, status: string, orderId: string | null, paidCents?: number) {
-  return transaction(() => {
-    const p = store().prepare('SELECT * FROM payments WHERE id=?').get(paymentId) as Row | undefined;
+async function applyStatus(paymentId: string, status: string, orderId: string | null, paidCents?: number): Promise<string> {
+  return transaction(async tx => {
+    // Trava o pagamento: dois avisos do PagBank ao mesmo tempo não processam a mesma compra em paralelo.
+    const [p] = await tx`select * from app.payments where id=${paymentId} for update`;
     if (!p) throw new BillingError('Pagamento não encontrado.', 404);
     const userId = String(p.user_id), amount = Number(p.amount), bonus = Number(p.bonus);
+    const now = Date.now();
     if (status === 'approved' && paidCents !== undefined && paidCents !== amount) {
       // Não credita: fica marcado para revisão manual (e o webhook não fica sendo reenviado).
       console.error('PagBank: valor pago diferente do pedido. Revisar manualmente.', paymentId, paidCents, amount);
-      store().prepare("UPDATE payments SET status='divergent', gateway_order_id=COALESCE(?,gateway_order_id), updated_at=? WHERE id=?").run(orderId, Date.now(), paymentId);
+      await tx`update app.payments set status='divergent', gateway_order_id=coalesce(${orderId}, gateway_order_id), updated_at=${now} where id=${paymentId}`;
       return 'divergent';
     }
     const current = String(p.status);
     if (status === 'approved') {
-      entry(userId, amount, 'deposit', paymentId, `Compra de créditos · ${cents(amount)}`);
-      if (bonus > 0) entry(userId, bonus, 'bonus', paymentId, `Bônus do pacote · ${cents(bonus)}`);
+      await lockWallet(tx, userId);
+      await entry(tx, userId, amount, 'deposit', paymentId, `Compra de créditos · ${cents(amount)}`);
+      if (bonus > 0) await entry(tx, userId, bonus, 'bonus', paymentId, `Bônus do pacote · ${cents(bonus)}`);
     } else if (status === 'refunded' || status === 'charged_back') {
       // Só estorna se o crédito chegou a ser lançado. O saldo pode ficar negativo; novas compras com saldo ficam bloqueadas.
-      const credited = store().prepare("SELECT 1 FROM wallet_entries WHERE kind='deposit' AND ref=?").get(paymentId);
+      await lockWallet(tx, userId);
+      const credited = (await tx`select 1 from app.wallet_entries where kind='deposit' and ref=${paymentId}`).length > 0;
       if (credited) {
         const label = status === 'refunded' ? 'Reembolso' : 'Contestação';
-        entry(userId, -amount, 'reversal', paymentId, `${label} da compra de créditos`);
-        if (bonus > 0) entry(userId, -bonus, 'reversal_bonus', paymentId, `${label}: bônus removido`);
+        await entry(tx, userId, -amount, 'reversal', paymentId, `${label} da compra de créditos`);
+        if (bonus > 0) await entry(tx, userId, -bonus, 'reversal_bonus', paymentId, `${label}: bônus removido`);
       }
     } else if (['approved', 'refunded', 'charged_back', 'divergent'].includes(current)) {
       return current; // um evento antigo ou de outra tentativa não desfaz um pagamento concluído
     }
-    store().prepare('UPDATE payments SET status=?, gateway_order_id=COALESCE(?,gateway_order_id), updated_at=? WHERE id=?').run(status, orderId, Date.now(), paymentId);
+    await tx`update app.payments set status=${status}, gateway_order_id=coalesce(${orderId}, gateway_order_id), updated_at=${now} where id=${paymentId}`;
     return status;
   });
 }
@@ -298,7 +279,8 @@ export async function syncOrder(orderId: string) {
   if (!/^ORDE_[A-Za-z0-9-]{1,80}$/.test(orderId)) throw new BillingError('Pedido inválido.');
   const order = await pagbank(`/orders/${orderId}`);
   const ref = String(order.reference_id || '');
-  if (!store().prepare('SELECT 1 FROM payments WHERE id=?').get(ref)) throw new BillingError('Pagamento não encontrado.', 404);
+  const sql = await db();
+  if (!(await sql`select 1 from app.payments where id=${ref}`).length) throw new BillingError('Pagamento não encontrado.', 404);
   const charges = (order.charges as Row[] | undefined) || [];
   if (charges.some(c => (c.amount as Row | undefined)?.currency && (c.amount as Row).currency !== 'BRL')) throw new BillingError('Moeda inválida.', 409);
   const {status, paid} = statusFromOrder(order);
@@ -321,13 +303,14 @@ function ordersInCheckout(ck: Row): string[] {
 
 /** Sincroniza um pagamento nosso a partir do checkout (usado no retorno à carteira e na verificação periódica). */
 export async function syncPayment(paymentId: string, onlyForUser?: string) {
-  const p = store().prepare('SELECT * FROM payments WHERE id=?').get(paymentId) as Row | undefined;
+  const sql = await db();
+  const [p] = await sql`select * from app.payments where id=${paymentId}`;
   if (!p || (onlyForUser && p.user_id !== onlyForUser)) throw new BillingError('Pagamento não encontrado.', 404);
   if (['approved', 'refunded', 'charged_back', 'divergent'].includes(String(p.status))) return String(p.status);
   if (p.method === 'pix' && simulationEnabled()) return expireIfLate(p, String(p.status));
   if (p.gateway_order_id) return expireIfLate(p, await syncOrder(String(p.gateway_order_id)));
   if (!p.checkout_id) return String(p.status);
-  store().prepare('UPDATE payments SET updated_at=? WHERE id=?').run(Date.now(), paymentId);
+  await sql`update app.payments set updated_at=${Date.now()} where id=${paymentId}`;
   const ck = await pagbank(`/checkouts/${p.checkout_id}`);
   let last = String(p.status);
   for (const orderId of ordersInCheckout(ck)) {
@@ -340,7 +323,7 @@ export async function syncPayment(paymentId: string, onlyForUser?: string) {
 }
 
 /** Pix não pago depois do vencimento (com 2 minutos de folga): marca como expirado. */
-function expireIfLate(p: Row, status: string) {
+async function expireIfLate(p: Row, status: string): Promise<string> {
   if (p.method === 'pix' && (status === 'pending' || status === 'cancelled') && Number(p.pix_expires) + 120000 < Date.now()) return applyStatus(String(p.id), 'expired', null);
   return status;
 }
@@ -348,14 +331,17 @@ function expireIfLate(p: Row, status: string) {
 /** Atualiza pagamentos pendentes recentes do usuário (útil quando o webhook ainda não chegou). */
 export async function refreshPending(userId: string) {
   if (simulationEnabled() || !process.env.PAGBANK_TOKEN) return;
-  const rows = store().prepare("SELECT id FROM payments WHERE user_id=? AND status IN ('pending','in_process') AND (checkout_id IS NOT NULL OR gateway_order_id IS NOT NULL) AND created_at>? AND updated_at<? ORDER BY created_at DESC LIMIT 3")
-    .all(userId, Date.now() - 6 * 3600000, Date.now() - 12000) as Row[];
+  const sql = await db();
+  const rows = await sql`select id from app.payments where user_id=${userId} and status in ('pending','in_process')
+    and (checkout_id is not null or gateway_order_id is not null) and created_at>${Date.now() - 6 * 3600000} and updated_at<${Date.now() - 12000}
+    order by created_at desc limit 3`;
   for (const r of rows) await syncPayment(String(r.id)).catch(e => console.error('Sincronização PagBank', e));
 }
 
-export function simulateApproval(paymentId: string, userId: string) {
+export async function simulateApproval(paymentId: string, userId: string) {
   if (!simulationEnabled()) throw new BillingError('Simulação desativada.', 403);
-  const p = store().prepare('SELECT user_id FROM payments WHERE id=?').get(paymentId) as Row | undefined;
+  const sql = await db();
+  const [p] = await sql`select user_id from app.payments where id=${paymentId}`;
   if (!p || p.user_id !== userId) throw new BillingError('Pagamento não encontrado.', 404);
   return applyStatus(paymentId, 'approved', null);
 }
@@ -399,105 +385,139 @@ export async function verifyWebhook(headers: Headers, rawBody: string) {
 // ---------- Astral 15: perguntas pagas com saldo ----------
 
 /** Liga a conta de consultor ao perfil: CONSULTANT_ACCOUNTS="pai-vinny=email@exemplo.com,outro=..." */
-export function consultantSlugFor(user: User) {
-  return slugForUser(user);
+export function consultantSlugFor(user: User, sql?: Db) {
+  return slugForUser(user, sql);
 }
 
 const perQuestion = (o: Row) => Math.floor(Number(o.price) / Number(o.count));
 
-/** Estorna perguntas vencidas e pedidos expirados. Roda sob demanda (sem cron). */
-export function settle() {
-  const d = store(), now = Date.now();
-  const late = d.prepare(`SELECT q.id, q.order_id, o.user_id, o.price, o.count FROM questions q JOIN question_orders o ON o.id=q.order_id
-    WHERE q.status='aguardando' AND q.deadline<?`).all(now) as Row[];
-  for (const q of late) transaction(() => {
-    const r = d.prepare("UPDATE questions SET status='estornada' WHERE id=? AND status='aguardando'").run(String(q.id));
-    if (Number(r.changes)) entry(String(q.user_id), perQuestion(q), 'refund', `q:${q.id}`, 'Pergunta sem resposta no prazo · valor devolvido');
+const sg = globalThis as typeof globalThis & {__chamaSettleRun?: Promise<void>; __chamaSettleAt?: number};
+
+/**
+ * Estorna perguntas vencidas e pedidos expirados. Roda sob demanda (ao abrir carteira e pedidos), no máximo
+ * a cada 20s: chamadas ao mesmo tempo aproveitam a mesma volta. Cada estorno tem trava e não se repete.
+ */
+export async function settle() {
+  if (sg.__chamaSettleRun) return sg.__chamaSettleRun;
+  if (Date.now() - (sg.__chamaSettleAt || 0) < 20000) return;
+  sg.__chamaSettleRun = runSettle().finally(() => { sg.__chamaSettleAt = Date.now(); sg.__chamaSettleRun = undefined; });
+  return sg.__chamaSettleRun;
+}
+
+async function runSettle() {
+  const sql = await db(), now = Date.now();
+  const late = await sql`select q.id, o.user_id, o.price, o.count, o.unlimited from app.questions q join app.question_orders o on o.id=q.order_id
+    where q.status='aguardando' and q.deadline<${now}`;
+  for (const q of late) await transaction(async tx => {
+    await lockWallet(tx, String(q.user_id));
+    const r = await tx`update app.questions set status='estornada' where id=${String(q.id)} and status='aguardando'`;
+    if (r.count && !q.unlimited) await entry(tx, String(q.user_id), perQuestion(q), 'refund', `q:${q.id}`, 'Pergunta sem resposta no prazo · valor devolvido');
   });
-  const expired = d.prepare('SELECT * FROM question_orders WHERE closed_at IS NULL AND expires_at<?').all(now) as Row[];
-  for (const o of expired) transaction(() => {
-    const asked = Number((d.prepare('SELECT COUNT(*) AS n FROM questions WHERE order_id=?').get(String(o.id)) as Row).n);
-    const unused = Number(o.count) - asked;
-    if (unused > 0) entry(String(o.user_id), unused * perQuestion(o), 'refund', `o:${o.id}`, `${unused} pergunta(s) não usada(s) · valor devolvido`);
-    d.prepare('UPDATE question_orders SET closed_at=? WHERE id=?').run(now, String(o.id));
+  const expired = await sql`select * from app.question_orders where closed_at is null and expires_at<${now}`;
+  for (const o of expired) await transaction(async tx => {
+    await lockWallet(tx, String(o.user_id));
+    const r = await tx`update app.question_orders set closed_at=${now} where id=${String(o.id)} and closed_at is null`;
+    if (!r.count) return; // outro processo já fechou
+    const [{n}] = await tx`select count(*) as n from app.questions where order_id=${String(o.id)}`;
+    const unused = Number(o.count) - Number(n);
+    if (unused > 0 && !o.unlimited) await entry(tx, String(o.user_id), unused * perQuestion(o), 'refund', `o:${o.id}`, `${unused} pergunta(s) não usada(s) · valor devolvido`);
   });
 }
 
-export function createQuestionOrder(user: User, consultantSlug: string, count: number, topic: string) {
+export async function createQuestionOrder(user: User, consultantSlug: string, count: number, topic: string) {
   if (user.role !== 'cliente') throw new BillingError('Entre com uma conta de cliente para contratar.', 403);
-  const person = findConsultant(consultantSlug);
+  const person = await findConsultant(consultantSlug);
   if (!person || person.demo || !person.questions) throw new BillingError('Este consultor não está disponível para atendimento.');
   if (!person.specialties.includes(topic)) throw new BillingError('Modalidade inválida para este consultor.');
   const pkg = questionPackages.find(p => p.count === count);
   if (!pkg) throw new BillingError('Pacote de perguntas inválido.');
-  return transaction(() => {
-    const total = Number((store().prepare('SELECT COALESCE(SUM(amount),0) AS t FROM wallet_entries WHERE user_id=?').get(user.id) as Row).t);
-    if (total < pkg.price) throw new BillingError(`Saldo insuficiente: faltam ${cents(pkg.price - total)}.`, 402, 'insufficient');
+  return transaction(async tx => {
+    await lockWallet(tx, user.id);
+    const unlimited = unlimitedCredits(user);
+    const total = await walletTotal(tx, user.id);
+    if (!unlimited && total < pkg.price) throw new BillingError(`Saldo insuficiente: faltam ${cents(pkg.price - total)}.`, 402, 'insufficient');
     const id = randomUUID(), now = Date.now();
-    store().prepare('INSERT INTO question_orders VALUES(?,?,?,?,?,?,?,?,?)').run(id, user.id, person.slug, topic, pkg.count, pkg.price, now, now + ORDER_VALID_DAYS * 86400000, null);
-    entry(user.id, -pkg.price, 'charge', id, `Astral 15 · ${pkg.count} ${pkg.count === 1 ? 'pergunta' : 'perguntas'} com ${person.name}`);
+    await tx`insert into app.question_orders(id, user_id, consultant, topic, count, price, created_at, expires_at, unlimited)
+      values(${id}, ${user.id}, ${person.slug}, ${topic}, ${pkg.count}, ${pkg.price}, ${now}, ${now + ORDER_VALID_DAYS * 86400000}, ${unlimited})`;
+    const what = `Astral 15 · ${pkg.count} ${pkg.count === 1 ? 'pergunta' : 'perguntas'} com ${person.name}`;
+    await entry(tx, user.id, unlimited ? 0 : -pkg.price, 'charge', id, unlimited ? `${what} · ${COURTESY} (${cents(pkg.price)})` : what);
     return id;
   });
 }
 
-function loadOrder(user: User, id: string) {
-  const o = store().prepare('SELECT * FROM question_orders WHERE id=?').get(id) as Row | undefined;
-  const slug = consultantSlugFor(user);
+async function loadOrder(user: User, id: string, sql: Db, forUpdate = false) {
+  const [o] = forUpdate ? await sql`select * from app.question_orders where id=${id} for update` : await sql`select * from app.question_orders where id=${id}`;
+  const slug = await consultantSlugFor(user, sql);
   if (!o || (o.user_id !== user.id && o.consultant !== slug)) throw new BillingError('Atendimento não encontrado.', 404);
   return {o, asConsultant: o.consultant === slug && o.user_id !== user.id};
 }
 
-function view(o: Row, asConsultant: boolean) {
-  const qs = store().prepare('SELECT id, body, answer, status, asked_at, answered_at, deadline FROM questions WHERE order_id=? ORDER BY asked_at').all(String(o.id)) as Row[];
-  const client = asConsultant ? store().prepare('SELECT name FROM users WHERE id=?').get(String(o.user_id)) as Row | undefined : undefined;
-  const open = !o.closed_at && Number(o.expires_at) > Date.now();
-  return {
-    id: o.id, consultant: consultantName(String(o.consultant)), consultantSlug: o.consultant, topic: o.topic, count: o.count, price: o.price,
-    createdAt: o.created_at, expiresAt: o.expires_at, open, remaining: open ? Number(o.count) - qs.length : 0,
-    pending: qs.filter(q => q.status === 'aguardando').length, clientName: client ? String(client.name).split(' ')[0] : undefined,
-    asConsultant, questions: qs,
-  };
-}
-
-export function listOrders(user: User) {
-  settle();
-  const slug = consultantSlugFor(user);
-  const rows = (slug
-    ? store().prepare('SELECT * FROM question_orders WHERE consultant=? ORDER BY created_at DESC LIMIT 100').all(slug)
-    : store().prepare('SELECT * FROM question_orders WHERE user_id=? ORDER BY created_at DESC LIMIT 100').all(user.id)) as Row[];
-  return rows.map(o => view(o, Boolean(slug)));
-}
-
-export function getOrder(user: User, id: string) {
-  settle();
-  const {o, asConsultant} = loadOrder(user, id);
-  return view(o, asConsultant);
-}
-
-export function askQuestion(user: User, orderId: string, text: string) {
-  const body = text.trim();
-  if (body.length < 3 || body.length > QUESTION_MAX) throw new BillingError(`Escreva sua pergunta com 3 a ${QUESTION_MAX} caracteres.`);
-  settle();
-  return transaction(() => {
-    const {o, asConsultant} = loadOrder(user, orderId);
-    if (asConsultant || o.user_id !== user.id) throw new BillingError('Apenas o cliente pode enviar perguntas.', 403);
-    if (o.closed_at || Number(o.expires_at) < Date.now()) throw new BillingError('Este atendimento foi encerrado.');
-    const asked = Number((store().prepare('SELECT COUNT(*) AS n FROM questions WHERE order_id=?').get(orderId) as Row).n);
-    if (asked >= Number(o.count)) throw new BillingError('Você já usou todas as perguntas deste pacote.');
-    const now = Date.now();
-    store().prepare('INSERT INTO questions VALUES(?,?,?,?,?,?,?,?)').run(randomUUID(), orderId, body, null, 'aguardando', now, null, now + ANSWER_DEADLINE_HOURS * 3600000);
+/** Monta a visão de vários pedidos com poucas consultas ao banco (perguntas, nomes de clientes e consultores de uma vez). */
+async function views(orders: Row[], asConsultant: boolean, sql: Db) {
+  if (!orders.length) return [];
+  const ids = orders.map(o => String(o.id));
+  const qs = await sql`select id, order_id, body, answer, status, asked_at, answered_at, deadline from app.questions where order_id in ${sql(ids)} order by asked_at`;
+  const clients = new Map<string, string>();
+  if (asConsultant) {
+    const userIds = [...new Set(orders.map(o => String(o.user_id)))];
+    for (const r of await sql`select id::text as id, name from public.profiles where id::text in ${sql(userIds)}`) clients.set(String(r.id), String(r.name));
+  }
+  const nameOf = await consultantNames(orders.map(o => String(o.consultant)), sql);
+  return orders.map(o => {
+    const mine = qs.filter(q => q.order_id === o.id).map(({order_id: _, ...q}) => q);
+    const open = !o.closed_at && Number(o.expires_at) > Date.now();
+    const client = clients.get(String(o.user_id));
+    return {
+      id: o.id, consultant: nameOf(String(o.consultant)), consultantSlug: o.consultant, topic: o.topic, count: Number(o.count), price: Number(o.price),
+      createdAt: Number(o.created_at), expiresAt: Number(o.expires_at), open, remaining: open ? Number(o.count) - mine.length : 0,
+      pending: mine.filter(q => q.status === 'aguardando').length, clientName: client ? client.split(' ')[0] : undefined,
+      asConsultant, questions: mine,
+    };
   });
 }
 
-export function answerQuestion(user: User, orderId: string, questionId: string, text: string) {
+export async function listOrders(user: User) {
+  await settle();
+  const sql = await db();
+  const slug = await consultantSlugFor(user, sql);
+  const rows = slug
+    ? await sql`select * from app.question_orders where consultant=${slug} order by created_at desc limit 100`
+    : await sql`select * from app.question_orders where user_id=${user.id} order by created_at desc limit 100`;
+  return views([...rows], Boolean(slug), sql);
+}
+
+export async function getOrder(user: User, id: string) {
+  await settle();
+  const sql = await db();
+  const {o, asConsultant} = await loadOrder(user, id, sql);
+  return (await views([o], asConsultant, sql))[0];
+}
+
+export async function askQuestion(user: User, orderId: string, text: string) {
+  const body = text.trim();
+  if (body.length < 3 || body.length > QUESTION_MAX) throw new BillingError(`Escreva sua pergunta com 3 a ${QUESTION_MAX} caracteres.`);
+  await settle();
+  await transaction(async tx => {
+    const {o, asConsultant} = await loadOrder(user, orderId, tx, true);
+    if (asConsultant || o.user_id !== user.id) throw new BillingError('Apenas o cliente pode enviar perguntas.', 403);
+    if (o.closed_at || Number(o.expires_at) < Date.now()) throw new BillingError('Este atendimento foi encerrado.');
+    const [{n}] = await tx`select count(*) as n from app.questions where order_id=${orderId}`;
+    if (Number(n) >= Number(o.count)) throw new BillingError('Você já usou todas as perguntas deste pacote.');
+    const now = Date.now();
+    await tx`insert into app.questions(id, order_id, body, status, asked_at, deadline)
+      values(${randomUUID()}, ${orderId}, ${body}, 'aguardando', ${now}, ${now + ANSWER_DEADLINE_HOURS * 3600000})`;
+  });
+}
+
+export async function answerQuestion(user: User, orderId: string, questionId: string, text: string) {
   const body = text.trim();
   if (body.length < 3 || body.length > ANSWER_MAX) throw new BillingError(`Escreva a resposta com 3 a ${ANSWER_MAX} caracteres.`);
-  settle();
-  return transaction(() => {
-    const {asConsultant} = loadOrder(user, orderId);
+  await settle();
+  await transaction(async tx => {
+    const {asConsultant} = await loadOrder(user, orderId, tx);
     if (!asConsultant) throw new BillingError('Apenas o consultor pode responder.', 403);
-    const r = store().prepare("UPDATE questions SET answer=?, status='respondida', answered_at=? WHERE id=? AND order_id=? AND status='aguardando'")
-      .run(body, Date.now(), questionId, orderId);
-    if (!Number(r.changes)) throw new BillingError('Esta pergunta não aceita mais resposta (já respondida ou com prazo vencido).');
+    const r = await tx`update app.questions set answer=${body}, status='respondida', answered_at=${Date.now()}
+      where id=${questionId} and order_id=${orderId} and status='aguardando'`;
+    if (!r.count) throw new BillingError('Esta pergunta não aceita mais resposta (já respondida ou com prazo vencido).');
   });
 }

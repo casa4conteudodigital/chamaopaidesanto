@@ -4,7 +4,7 @@ import {useEffect,useState} from 'react';
 import Link from 'next/link';
 import {Wallet,Plus,ReceiptText,Clock,LogOut,LoaderCircle,ArrowRight,ShieldCheck,IdCard} from 'lucide-react';
 import {useAuth} from './auth';
-import {accountLinks,firstName,logout,useWalletSummary} from './account-nav';
+import {accountLinks,firstName,logout,useWalletSummary,balanceText} from './account-nav';
 import {PasswordChange} from './password-change';
 import {cents} from '@/lib/billing-config';
 import {statusLabel,type ProfileStatus} from '@/lib/profile-options';
@@ -12,16 +12,17 @@ import {statusLabel,type ProfileStatus} from '@/lib/profile-options';
 function WalletCard(){
   const {summary,failed,reload}=useWalletSummary(true);
   useEffect(()=>{reload();},[]); // eslint-disable-line react-hooks/exhaustive-deps -- sempre o saldo atual ao abrir a conta
-  const empty=summary&&summary.balance<=0;
+  const empty=summary&&!summary.unlimited&&summary.balance<=0;
   return <section className="account-card account-wallet" aria-labelledby="acc-wallet-title">
     <div className="account-wallet-main">
       <span className="account-card-icon" aria-hidden="true"><Wallet size={24}/></span>
       <p id="acc-wallet-title" className="account-card-label">Saldo da sua carteira</p>
-      <p className="account-balance" aria-live="polite">{summary?cents(summary.balance):failed?'—':<LoaderCircle className="auth-spin" size={28} aria-label="Carregando saldo"/>}</p>
+      <p className="account-balance" aria-live="polite">{summary?balanceText(summary):failed?'—':<LoaderCircle className="auth-spin" size={28} aria-label="Carregando saldo"/>}</p>
       {failed&&<p className="account-wallet-note">Não foi possível carregar o saldo agora. <button type="button" className="auth-link-button" onClick={reload}>Tentar de novo</button></p>}
       {summary&&summary.pending>0&&<p className="account-wallet-note wait"><Clock size={16} aria-hidden="true"/>{summary.pending===1?'1 pagamento aguardando confirmação.':`${summary.pending} pagamentos aguardando confirmação.`} O saldo é atualizado assim que o pagamento for aprovado.</p>}
       {empty&&!summary.pending&&<p className="account-wallet-note">Você ainda não tem créditos. Adicione créditos por Pix ou cartão para usar nas consultas ao vivo e no Astral 15.</p>}
-      {summary&&!empty&&!summary.pending&&<p className="account-wallet-note ok">Créditos disponíveis para consultas ao vivo e Astral 15.</p>}
+      {summary?.unlimited&&<p className="account-wallet-note ok">Conta da equipe: consultas ao vivo e Astral 15 sem cobrança, com qualquer consultor. Comprar créditos continua funcionando, para testar o pagamento.</p>}
+      {summary&&!summary.unlimited&&!empty&&!summary.pending&&<p className="account-wallet-note ok">Créditos disponíveis para consultas ao vivo e Astral 15.</p>}
     </div>
     <div className="account-wallet-actions">
       <Link href="/carteira/#comprar" className="button primary"><Plus size={18} aria-hidden="true"/>Adicionar créditos</Link>

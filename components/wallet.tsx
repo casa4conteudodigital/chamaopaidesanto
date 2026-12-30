@@ -8,7 +8,7 @@ import {PixPayment, type PixView} from './pix-payment';
 import {refreshWalletSummary} from './account-nav';
 
 type Entry = {amount: number; kind: string; description: string; created_at: number};
-type WalletData = {balance: number; entries: Entry[]; pending: number; pix: PixView | null; packages: CreditPackage[]; simulation: boolean; sandbox: boolean};
+type WalletData = {unlimited?: boolean; balance: number; entries: Entry[]; pending: number; pix: PixView | null; packages: CreditPackage[]; simulation: boolean; sandbox: boolean};
 type Notice = {tone: 'ok' | 'wait' | 'error'; text: string} | null;
 export const NEXT_KEY = 'chama-after-topup';
 
@@ -46,8 +46,10 @@ export function Wallet() {
   // Enquanto houver pagamento pendente (ex.: Pix aguardando), atualiza o saldo periodicamente.
   useEffect(() => {
     if (!data?.pending) return;
-    const t = setInterval(load, 15000);
-    return () => clearInterval(t);
+    const visible = () => { if (document.visibilityState === 'visible') load(); };
+    const t = setInterval(visible, 15000);
+    document.addEventListener('visibilitychange', visible);
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', visible); };
   }, [data?.pending, load]);
 
   const [pix, setPix] = useState<PixView | null>(null);
@@ -90,7 +92,9 @@ export function Wallet() {
       <div className="wallet-hero-glow" aria-hidden="true"/>
       <span className="eyebrow">SEU SALDO</span>
       <p id="saldo" className="wallet-balance" aria-live="polite">{data ? cents(data.balance) : '—'}</p>
-      <p className="wallet-hero-text">Use seus créditos no Astral 15. Em breve, também nas consultas ao vivo por minuto.</p>
+      <p className="wallet-hero-text">{data?.unlimited
+        ? <><strong>Conta da equipe: créditos ilimitados.</strong> Consultas ao vivo e Astral 15 não descontam do saldo. O valor acima mostra só os créditos comprados, para você testar o pagamento.</>
+        : 'Use seus créditos nas consultas ao vivo e no Astral 15.'}</p>
       {data && data.pending > 0 && <span className="wallet-pending"><Clock size={15} aria-hidden="true"/>Pagamento em processamento</span>}
       {next && data && data.balance > 0 && <Link className="button gold" href={next} onClick={() => sessionStorage.removeItem(NEXT_KEY)}>Continuar meu pedido <ArrowUpRight size={17}/></Link>}
     </section>

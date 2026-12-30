@@ -4,10 +4,12 @@
 // reconsultado na API do PagBank antes de creditar qualquer valor.
 import {NextResponse} from 'next/server';
 import {syncOrder, syncPayment, verifyWebhook, BillingError} from '@/lib/billing';
+import {readBody} from '@/lib/api';
 export const runtime = 'nodejs'; export const dynamic = 'force-dynamic';
 export async function POST(req: Request) {
-  const raw = await req.text(); // corpo bruto: o hash precisa dele exatamente como chegou
-  if (raw.length > 200000) return NextResponse.json({error: 'payload grande demais'}, {status: 413});
+  // corpo bruto: o hash precisa dele exatamente como chegou
+  const raw = await readBody(req, 200000).then(b => b.toString('utf8')).catch(() => null);
+  if (raw === null) return NextResponse.json({error: 'payload grande demais'}, {status: 413});
   if (!(await verifyWebhook(req.headers, raw))) return NextResponse.json({error: 'assinatura inválida'}, {status: 401});
   let body: {id?: string; reference_id?: string} = {};
   try { body = JSON.parse(raw); } catch { return NextResponse.json({ok: true}); }

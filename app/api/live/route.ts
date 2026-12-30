@@ -7,7 +7,7 @@ export const runtime = 'nodejs'; export const dynamic = 'force-dynamic';
 export async function GET() {
   try {
     const user = await currentUser() as User | null;
-    return json({consultants: liveDirectory(), open: user?.role === 'cliente' ? openSessionFor(user) : null});
+    return json({consultants: await liveDirectory(), open: user?.role === 'cliente' ? await openSessionFor(user) : null});
   } catch (e) { return fail(e); }
 }
 export async function POST(req: Request) {
@@ -15,6 +15,6 @@ export async function POST(req: Request) {
     const user = await requireUser(req);
     throttle('live:' + user.id, 20);
     const b = await readJson(req);
-    return json({id: createSession(user, String(b.consultant), String(b.mode), String(b.topic))});
+    return json({id: await createSession(user, String(b.consultant), String(b.mode), String(b.topic))});
   } catch (e) { return fail(e); }
 }

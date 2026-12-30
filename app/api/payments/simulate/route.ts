@@ -6,6 +6,6 @@ export async function POST(req: Request) {
   try {
     const user = await requireUser(req);
     const {id} = await readJson(req);
-    return json({status: simulateApproval(String(id), user.id)});
+    return json({status: await simulateApproval(String(id), user.id)});
   } catch (e) { return fail(e); }
 }
